@@ -8,6 +8,17 @@
 
 aswain — это лёгкий альтернативный клиент SoundCloud для Windows и Android. Никаких вкладок браузера, всплывающих баннеров и перегруженного интерфейса: только музыка, удобные подборки, живой звук и приятный тёмный дизайн.
 
+## Скриншоты
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Раздел Лайки в aswain" width="49%">
+  <img src="docs/screenshots/wave.png" alt="Раздел Моя волна в aswain" width="49%">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/equalizer.png" alt="Эквалайзер в aswain" width="49%">
+</p>
+
 ## Что это такое
 
 Если ты слушаешь SoundCloud каждый день, но тебе надоела тяжёлая веб-версия, aswain создан для тебя. Он подключается к твоему аккаунту SoundCloud, забирает твои лайки, плейлисты, ленту и рекомендации — и превращает всё это в быстрый нативный плеер.
