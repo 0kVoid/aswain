@@ -1,0 +1,280 @@
+package com.aswain.mobile
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import androidx.webkit.WebViewAssetLoader
+
+class MainActivity : AppCompatActivity(), AppHost {
+    private lateinit var webView: WebView
+    private lateinit var assetLoader: WebViewAssetLoader
+    private val backend: AppBackend by lazy { (application as AswainApp).backend }
+    private var serviceBound = false
+
+    private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val token = result.data?.getStringExtra(AuthActivity.EXTRA_TOKEN) ?: ""
+        if (result.resultCode == RESULT_OK && token.isNotEmpty()) {
+            backend.onAuthTokenReceived(token)
+        } else {
+            backend.onAuthCancelled()
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val svc = (binder as? PlaybackService.LocalBinder)?.service() ?: return
+            backend.attachService(svc)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            backend.attachService(null)
+        }
+    }
+
+    private inner class Bridge {
+        @JavascriptInterface
+        fun postMessage(raw: String?) {
+            if (raw.isNullOrEmpty()) return
+            try {
+                backend.handleMessage(raw)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Android 15+ (and Samsung One UI 7+) forces edge-to-edge for targetSdk 35: draw behind the
+        // system bars and inset the content ourselves so the topbar/player never sit under the clock or gesture pill.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        assetLoader = WebViewAssetLoader.Builder()
+            .setDomain("app.aswain.local")
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#07080B"))
+        }
+        webView = WebView(this)
+        webView.setBackgroundColor(Color.parseColor("#07080B"))
+        webView.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        root.addView(webView)
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.updatePadding(
+                left = bars.left,
+                top = bars.top,
+                right = bars.right,
+                bottom = maxOf(bars.bottom, ime.bottom)
+            )
+            WindowInsetsCompat.CONSUMED
+        }
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
+        val ws = webView.settings
+        ws.javaScriptEnabled = true
+        ws.domStorageEnabled = true
+        ws.databaseEnabled = true
+        ws.mediaPlaybackRequiresUserGesture = false
+        ws.cacheMode = WebSettings.LOAD_DEFAULT
+        ws.allowFileAccess = true
+        ws.allowContentAccess = true
+        ws.setSupportZoom(false)
+        ws.builtInZoomControls = false
+        ws.displayZoomControls = false
+        ws.useWideViewPort = true
+        ws.loadWithOverviewMode = false
+        ws.textZoom = 100
+        ws.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        ws.userAgentString = ws.userAgentString.replace("; wv", "")
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        webView.addJavascriptInterface(Bridge(), "AsWainBridge")
+
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                if (debuggable) {
+                    android.util.Log.d(
+                        "AswainWeb",
+                        "${msg?.message()} @${msg?.sourceId()}:${msg?.lineNumber()}"
+                    )
+                }
+                return false
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val url = request?.url ?: return null
+                if (url.host == "app.aswain.local") {
+                    return assetLoader.shouldInterceptRequest(url)
+                }
+                return null
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url ?: return false
+                val scheme = url.scheme ?: ""
+                if (scheme == "https" && url.host == "app.aswain.local") return false
+                if (scheme == "http" || scheme == "https") {
+                    openExternal(url.toString())
+                    return true
+                }
+                return true
+            }
+        }
+
+        backend.host = this
+        backend.setEmitter { envelopeJson ->
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    webView.evaluateJavascript(
+                        "window.__aswainEmit && window.__aswainEmit($envelopeJson)",
+                        null
+                    )
+                }
+            }
+        }
+
+        webView.loadUrl("https://app.aswain.local/index.html")
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript("(window.__aswainHandleBack && window.__aswainHandleBack()) === true") { result ->
+                    if (result != "true") {
+                        moveTaskToBack(true)
+                    }
+                }
+            }
+        })
+
+        requestNotificationPermissionIfNeeded()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!serviceBound) {
+            val intent = Intent(this, PlaybackService::class.java).setAction(PlaybackService.ACTION_LOCAL_BIND)
+            serviceBound = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Keep the service bound while the activity is in background so playback continues; unbind only on destroy.
+    }
+
+    override fun onDestroy() {
+        backend.setEmitter(null)
+        backend.host = null
+        if (serviceBound) {
+            try {
+                unbindService(serviceConnection)
+            } catch (_: Exception) {
+            }
+            serviceBound = false
+        }
+        backend.attachService(null)
+        webView.removeJavascriptInterface("AsWainBridge")
+        webView.stopLoading()
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                try {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    override fun launchAuth() {
+        try {
+            authLauncher.launch(Intent(this, AuthActivity::class.java))
+        } catch (_: Exception) {
+            backend.onAuthCancelled()
+        }
+    }
+
+    override fun clearWebViewData() {
+        try {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun openExternal(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun copyToClipboard(text: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("aswain", text))
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun clearWebCache() {
+        runOnUiThread {
+            webView.clearCache(true)
+            webView.clearHistory()
+        }
+    }
+}

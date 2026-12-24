@@ -1,0 +1,825 @@
+/* ==========================================================================
+   aswain Android — mobile layer on top of the shared desktop stylesheet.
+   Loaded only by the Android WebView (after styles.css).
+   ========================================================================== */
+
+html,
+body {
+  height: 100%;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body.aswain-mobile {
+  overflow: hidden;
+}
+
+body.aswain-mobile .win-top-edge,
+body.aswain-mobile .win-controls,
+body.aswain-mobile .mini-deck,
+body.aswain-mobile .nav-history-group {
+  display: none !important;
+}
+
+/* ------------------------------------------------------------------ Shell */
+
+body.aswain-mobile .app-shell,
+body.aswain-mobile .app-shell.sidebar-collapsed {
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: none !important;
+  grid-template-rows: none !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  width: 100vw !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+body.aswain-mobile .workspace {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  grid-row: auto !important;
+  grid-column: auto !important;
+  /* Above the sibling player bar (z 30) so the queue sheet and its backdrop cover it. */
+  z-index: 40;
+}
+
+/* --------------------------------------------------------- Sidebar drawer */
+
+body.aswain-mobile .sidebar,
+body.aswain-mobile .app-shell.sidebar-collapsed .sidebar {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  width: min(82vw, 302px) !important;
+  max-width: 302px;
+  margin: 0 !important;
+  grid-row: auto !important;
+  grid-column: auto !important;
+  z-index: 120;
+  transform: translate3d(-106%, 0, 0);
+  visibility: hidden;
+  transition: transform 230ms cubic-bezier(0.2, 0.8, 0.2, 1), visibility 230ms;
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 22px 0 60px rgba(0, 0, 0, 0.62);
+  background: #0d0c0b;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+body.aswain-mobile.aswain-nav-open .sidebar,
+body.aswain-mobile.aswain-nav-open .app-shell.sidebar-collapsed .sidebar {
+  transform: translate3d(0, 0, 0);
+  visibility: visible;
+}
+
+/* A collapsed rail never applies on mobile: always render the full menu. */
+body.aswain-mobile .app-shell.sidebar-collapsed .brand-wordmark,
+body.aswain-mobile .app-shell.sidebar-collapsed .nav-group-label,
+body.aswain-mobile .app-shell.sidebar-collapsed .nav-label,
+body.aswain-mobile .app-shell.sidebar-collapsed .account-info,
+body.aswain-mobile .app-shell.sidebar-collapsed .account-guest-text,
+body.aswain-mobile .app-shell.sidebar-collapsed .sidebar-signin-label,
+body.aswain-mobile .app-shell.sidebar-collapsed .account-signout-label {
+  display: initial;
+}
+
+body.aswain-mobile .app-shell.sidebar-collapsed .nav-label {
+  display: inline;
+}
+
+body.aswain-mobile .app-shell.sidebar-collapsed .nav-scroll {
+  align-items: stretch;
+  padding: 0 12px;
+}
+
+body.aswain-mobile .app-shell.sidebar-collapsed .nav-item {
+  justify-content: flex-start;
+  padding: 0 12px;
+  width: 100%;
+}
+
+body.aswain-mobile .app-shell.sidebar-collapsed .sidebar-head {
+  justify-content: space-between;
+  padding: 0 14px;
+}
+
+body.aswain-mobile .app-shell.sidebar-collapsed .account-box {
+  align-items: stretch;
+  padding: 9px;
+  width: calc(100% - 20px);
+}
+
+body.aswain-mobile .app-shell.sidebar-collapsed .account-popover {
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 8px);
+  width: auto;
+}
+
+body.aswain-mobile .sidebar-collapse-btn {
+  display: none !important;
+}
+
+body.aswain-mobile .nav-item {
+  min-height: 42px;
+}
+
+body.aswain-mobile .nav-scroll {
+  -webkit-overflow-scrolling: touch;
+}
+
+.aswain-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  background: rgba(0, 0, 0, 0.58);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+body.aswain-nav-open .aswain-nav-backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.aswain-queue-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  background: rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+body.aswain-queue-open .aswain-queue-backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.aswain-dsp-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 135;
+  background: rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+body.aswain-dsp-open .aswain-dsp-backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Keep the popover above its own backdrop (mobile override sets z-index 140). */
+body.aswain-mobile .dsp-popover {
+  z-index: 145 !important;
+}
+
+/* ------------------------------------------------------------------ Topbar */
+
+body.aswain-mobile .topbar {
+  height: 52px;
+  padding: 0 8px 0 6px;
+  gap: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(11, 10, 9, 0.72);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+body.aswain-mobile .topbar-left {
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.aswain-menu-btn {
+  flex-shrink: 0;
+  width: 36px !important;
+  height: 36px !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+  color: rgba(230, 232, 238, 0.9) !important;
+}
+
+body.aswain-mobile .search-form {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  gap: 8px;
+}
+
+body.aswain-mobile .search-form input {
+  font-size: 16px; /* prevents Android WebView zoom-on-focus */
+}
+
+body.aswain-mobile .topbar-right {
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+body.aswain-mobile .topbar-actions {
+  gap: 4px;
+}
+
+body.aswain-mobile .topbar-queue-label {
+  display: none;
+}
+
+body.aswain-mobile .topbar-queue-btn {
+  height: 34px;
+  padding: 0 9px;
+  gap: 5px;
+}
+
+body.aswain-mobile .mono-count {
+  font-size: 10.5px;
+}
+
+body.aswain-mobile .topbar .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+/* ------------------------------------------------------------- Content area */
+
+body.aswain-mobile .content-area {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  /* The queue sheet lives inside .content-area; it must paint above the topbar (z 20) and player bar (z 30). */
+  z-index: 40;
+}
+
+body.aswain-mobile .main-view {
+  padding: 14px 12px 26px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+body.aswain-mobile .discover-hero-row,
+body.aswain-mobile .recent-split,
+body.aswain-mobile .mixlab-split,
+body.aswain-mobile .now-studio-grid,
+body.aswain-mobile .now-lower-split {
+  grid-template-columns: 1fr !important;
+  gap: 14px;
+}
+
+body.aswain-mobile .spotlight-card {
+  padding: 14px;
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  border-radius: 18px;
+}
+
+body.aswain-mobile .spotlight-art-wrap {
+  width: 128px;
+  height: 128px;
+  margin-right: 0;
+  align-self: flex-start;
+}
+
+body.aswain-mobile .spotlight-vinyl {
+  width: 120px;
+  height: 120px;
+  right: -20px;
+}
+
+body.aswain-mobile .spotlight-body {
+  gap: 6px;
+}
+
+body.aswain-mobile .spotlight-title {
+  font-size: 22px;
+  line-height: 1.15;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+body.aswain-mobile .spotlight-desc {
+  -webkit-line-clamp: 2;
+}
+
+body.aswain-mobile .spotlight-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+body.aswain-mobile .collection-hero {
+  flex-wrap: wrap;
+  padding: 16px;
+  gap: 14px;
+  min-height: 0;
+}
+
+body.aswain-mobile .collection-mosaic {
+  width: 104px;
+  height: 104px;
+}
+
+body.aswain-mobile .collection-hero-actions {
+  margin-left: 0;
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.aswain-mobile .wave-studio-hero {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 16px;
+  gap: 12px;
+}
+
+body.aswain-mobile .wave-studio-top {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+body.aswain-mobile .wave-studio-copy {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+body.aswain-mobile .wave-studio-title {
+  font-size: 24px;
+}
+
+body.aswain-mobile .wave-studio-actions {
+  width: 100%;
+  gap: 8px;
+}
+
+body.aswain-mobile .wave-studio-actions > * {
+  flex: 1 1 auto;
+}
+
+body.aswain-mobile .wave-mode-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+body.aswain-mobile .wave-mode-pills {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+body.aswain-mobile .wave-mode-pill {
+  flex: 1 0 auto;
+  padding: 0 12px;
+}
+
+body.aswain-mobile .wave-dna-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+body.aswain-mobile .wave-banner {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 16px;
+  gap: 12px;
+}
+
+body.aswain-mobile .wave-controls {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.aswain-mobile .mixlab-studio-header {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+body.aswain-mobile .mixlab-builder {
+  padding: 14px;
+}
+
+body.aswain-mobile .discover-hero-row > *,
+body.aswain-mobile .recent-split > *,
+body.aswain-mobile .feature-stack-panel,
+body.aswain-mobile .recent-col {
+  min-width: 0;
+}
+
+body.aswain-mobile .card-grid {
+  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)) !important;
+  gap: 10px !important;
+}
+
+body.aswain-mobile .media-card {
+  padding: 6px;
+  border-radius: 14px;
+}
+
+body.aswain-mobile .settings-grid {
+  grid-template-columns: 1fr !important;
+  gap: 12px;
+}
+
+body.aswain-mobile .settings-section-title {
+  font-size: 16px;
+}
+
+body.aswain-mobile .settings-card {
+  padding: 14px;
+  min-width: 0;
+}
+
+body.aswain-mobile .settings-stack {
+  max-width: none;
+  gap: 22px;
+}
+
+/* Desktop-only settings that have no Android counterpart. */
+body.aswain-mobile .field-row:has(#selAudioDevice),
+body.aswain-mobile .field-row:has(#chkMediaKeys),
+body.aswain-mobile .field-row:has(#chkNormalizeVolume),
+body.aswain-mobile .field-row:has(#selCrossfade),
+body.aswain-mobile .field-row:has(#chkMinimizeToTray),
+body.aswain-mobile .field-row:has(#chkDiscordRpc),
+body.aswain-mobile .field-row:has(#selNetworkMode),
+body.aswain-mobile .settings-section:has(#chkCustomHotkeys) {
+  display: none !important;
+}
+
+body.aswain-mobile .field-row {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+body.aswain-mobile .field-row input[type="text"],
+body.aswain-mobile .field-row input[type="password"],
+body.aswain-mobile .field-row select,
+body.aswain-mobile .text-input {
+  font-size: 16px;
+}
+
+body.aswain-mobile .text-input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+body.aswain-mobile .section-head {
+  gap: 8px;
+}
+
+body.aswain-mobile .page-head,
+body.aswain-mobile .view-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+body.aswain-mobile .dsp-presets {
+  overflow-x: auto;
+}
+
+body.aswain-mobile .dsp-module-grid {
+  grid-template-columns: 1fr;
+}
+
+/* ------------------------------------------------------------- Track rows */
+
+body.aswain-mobile .track-row,
+body.aswain-mobile .track-row.compact {
+  grid-template-columns: 20px 38px minmax(0, 1fr) auto 32px !important;
+  gap: 8px !important;
+  height: 56px;
+  padding: 0 4px 0 6px !important;
+  border-radius: 12px;
+}
+
+body.aswain-mobile .track-context {
+  display: none !important;
+}
+
+body.aswain-mobile .track-thumb-wrap,
+body.aswain-mobile .track-row.compact .track-thumb-wrap {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+}
+
+body.aswain-mobile .track-duration {
+  font-size: 10.5px;
+  text-align: right;
+}
+
+body.aswain-mobile .track-inline-stats {
+  gap: 5px;
+  font-size: 10px;
+}
+
+body.aswain-mobile .track-row .track-actions {
+  gap: 0;
+}
+
+body.aswain-mobile .track-row .track-actions [data-act] {
+  opacity: 1 !important;
+}
+
+body.aswain-mobile .track-row .track-actions .icon-btn {
+  width: 26px;
+  height: 28px;
+}
+
+/* Desktop-only actions stay hidden on a phone; the essentials stay visible. */
+body.aswain-mobile .track-row .track-actions [data-act="seedMix"],
+body.aswain-mobile .track-row .track-actions [data-act="station"],
+body.aswain-mobile .track-row .track-actions [data-act="copy"],
+body.aswain-mobile .track-row .track-actions [data-act="repost"]:not(.active),
+body.aswain-mobile .track-row .track-actions [data-act="offline"],
+body.aswain-mobile .track-row .track-actions [data-act="export"],
+body.aswain-mobile .track-row .track-actions [data-act="removeFromPl"] {
+  display: none !important;
+}
+
+body.aswain-mobile .track-row.compact .track-actions [data-act="like"],
+body.aswain-mobile .track-row.compact .track-actions [data-act="dislike"],
+body.aswain-mobile .track-row.compact .track-actions [data-act="playlist"] {
+  display: inline-flex !important;
+}
+
+/* Compact rows: hide "play next" too to keep three touch targets. */
+body.aswain-mobile .track-row .track-actions [data-act="next"] {
+  display: none !important;
+}
+
+/* ------------------------------------------------------------ Queue drawer */
+
+body.aswain-mobile .queue-drawer,
+body.aswain-mobile .queue-drawer.collapsed {
+  position: fixed !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: auto !important;
+  width: min(90vw, 380px) !important;
+  max-width: 380px;
+  z-index: 110;
+  opacity: 1 !important;
+  visibility: visible;
+  pointer-events: auto;
+  overflow: hidden;
+  transform: translate3d(106%, 0, 0);
+  transition: transform 230ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  border-left: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 0;
+  background: var(--bg-surface);
+  box-shadow: -22px 0 60px rgba(0, 0, 0, 0.62);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+body.aswain-mobile .queue-drawer:not(.collapsed) {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+  opacity: 1 !important;
+}
+
+body.aswain-mobile .queue-drawer.collapsed {
+  pointer-events: none;
+}
+
+body.aswain-mobile .queue-list {
+  -webkit-overflow-scrolling: touch;
+}
+
+body.aswain-mobile .queue-item {
+  padding: 10px 10px 10px 12px;
+  min-height: 56px;
+}
+
+/* -------------------------------------------------------------- Player bar */
+
+body.aswain-mobile .player-bar {
+  grid-row: auto !important;
+  grid-column: auto !important;
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  height: auto !important;
+  margin: 0 8px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+  padding: 8px 12px 7px !important;
+  gap: 4px 8px;
+  border-radius: 20px;
+  flex-shrink: 0;
+  background: rgba(20, 19, 18, 0.94);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+body.aswain-mobile .player-track {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 8px;
+  overflow: hidden;
+}
+
+body.aswain-mobile .player-cover-wrap {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+}
+
+body.aswain-mobile .player-idle-slot {
+  gap: 8px;
+}
+
+body.aswain-mobile .player-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body.aswain-mobile .player-title-btn {
+  font-size: 13px;
+  max-width: 100%;
+}
+
+body.aswain-mobile .player-sub-row {
+  gap: 6px;
+  overflow: hidden;
+}
+
+body.aswain-mobile .player-artist,
+body.aswain-mobile .player-context-btn {
+  font-size: 11.5px;
+}
+
+body.aswain-mobile .player-track-actions {
+  display: none !important;
+}
+
+body.aswain-mobile .player-right {
+  order: 2;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+body.aswain-mobile .player-right .codec-label,
+body.aswain-mobile .player-right #btnMute,
+body.aswain-mobile .player-right .volume-slider,
+body.aswain-mobile .player-right .volume-val {
+  display: none !important;
+}
+
+body.aswain-mobile .dsp-trigger {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 12px;
+}
+
+body.aswain-mobile .player-center {
+  order: 3;
+  flex: 1 0 100%;
+  width: 100%;
+  gap: 2px;
+}
+
+body.aswain-mobile .transport-controls {
+  gap: 8px;
+}
+
+body.aswain-mobile .transport-controls .icon-btn {
+  width: 34px;
+  height: 32px;
+}
+
+body.aswain-mobile .play-primary {
+  width: 48px;
+  height: 34px;
+  border-radius: 13px;
+}
+
+body.aswain-mobile .waveform-row {
+  gap: 6px;
+}
+
+body.aswain-mobile .waveform-wrap,
+body.aswain-mobile .waveform-wrap canvas {
+  height: 22px;
+}
+
+body.aswain-mobile .timecode {
+  min-width: 30px;
+  font-size: 10px;
+}
+
+body.aswain-mobile #timeElapsed {
+  text-align: right;
+}
+
+/* ------------------------------------------------------------- DSP popover */
+
+body.aswain-mobile .dsp-popover {
+  position: fixed !important;
+  left: 8px !important;
+  right: 8px !important;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+  top: auto !important;
+  width: auto !important;
+  max-height: 78vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px !important;
+  border-radius: 22px !important;
+  z-index: 140 !important;
+}
+
+body.aswain-mobile .dsp-popover.hidden {
+  display: none !important;
+}
+
+body.aswain-mobile .dsp-slider {
+  height: 6px;
+}
+
+body.aswain-mobile .dsp-module-row {
+  grid-template-columns: 1fr !important;
+}
+
+body.aswain-mobile .dsp-quick-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+body.aswain-mobile .eq-rail {
+  min-height: 112px;
+  touch-action: none;
+}
+
+/* ---------------------------------------------------- Modals & notifications */
+
+body.aswain-mobile .modal-backdrop {
+  padding: 12px;
+  align-items: flex-end;
+}
+
+body.aswain-mobile .modal-card {
+  width: 100% !important;
+  max-height: 86vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px !important;
+  border-radius: 22px !important;
+}
+
+body.aswain-mobile .toast-stack {
+  left: 10px;
+  right: 10px;
+  bottom: calc(138px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+body.aswain-mobile .toast {
+  max-width: 100%;
+  width: auto;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  border-radius: 14px;
+}
+
+body.aswain-mobile .account-popover {
+  z-index: 150;
+}
+
+/* Thin, subtle scrollbars on touch devices */
+body.aswain-mobile ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}

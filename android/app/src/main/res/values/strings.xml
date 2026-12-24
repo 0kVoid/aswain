@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">aswain</string>
+    <string name="notification_channel_name">Воспроизведение</string>
+    <string name="notification_channel_desc">Управление плеером aswain</string>
+</resources>
