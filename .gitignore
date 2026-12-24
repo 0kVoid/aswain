@@ -1,0 +1,67 @@
+# Build directories
+/build/
+/build-*/
+/build_*/
+/cmake-build-*/
+/Testing/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+
+# Compiled files
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.pdb
+*.ilk
+*.exp
+*.gch
+*.pch
+*.d
+*.exe
+!builds/*.exe
+*.out
+*.app
+
+# Android / Gradle
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+.gradle/
+.kotlin/
+
+# Android packages and signing material
+*.apk
+*.aab
+*.ap_*
+*.dex
+*.jks
+*.keystore
+/android/keystore.properties
+keystore.properties
+
+# IDE and OS files
+/.idea/
+/.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Logs, temporary files and local data
+*.log
+*.tmp
+*.bak
+*.swp
+*.dwo
+.cache/
+
+# Dependencies
+/vcpkg_installed/
