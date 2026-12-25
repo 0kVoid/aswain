@@ -114,7 +114,7 @@ keyPassword=...
 
 После этого `gradle assembleRelease` соберёт подписанный APK. Без файла подписи release-сборка остаётся неподписанной.
 
-В GitHub Actions автоматически собирается подписанный release APK и загружается артефактом `Aswain-android`. Для подписи в CI должны быть заданы секреты репозитория: `ANDROID_KEYSTORE_BASE64` (keystore в base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+В GitHub Actions автоматически собирается подписанный release APK, загружается артефактом `Aswain-android` и прикрепляется к релизу `aswain` как `Aswain-android.apk`. Для подписи в CI должны быть заданы секреты репозитория: `ANDROID_KEYSTORE_BASE64` (keystore в base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
 
 ## Благодарности
 

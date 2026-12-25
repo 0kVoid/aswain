@@ -68,6 +68,12 @@ jobs:
             Write-Host "builds/Aswain.exe is already up to date."
           }
 
+      - name: Publish Aswain.exe to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload aswain builds/Aswain.exe --clobber
+
   build-android:
     runs-on: ubuntu-latest
 
@@ -122,3 +128,12 @@ jobs:
           name: Aswain-android
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cp android/app/build/outputs/apk/release/app-release.apk Aswain-android.apk
+          gh release upload aswain Aswain-android.apk --clobber
