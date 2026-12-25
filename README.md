@@ -78,7 +78,7 @@ aswain — это лёгкий альтернативный клиент SoundCl
 - `resources/` — иконка, манифест и общий HTML/CSS/JS-интерфейс.
 - `tests/` — модульные тесты ядра.
 - `android/` — исходники Android-приложения (`com.aswain.mobile`).
-- `.github/workflows/build.yml` — сборка Windows-версии и тестов в GitHub Actions.
+- `.github/workflows/build.yml` — сборка Windows-версии, тестов и Android APK в GitHub Actions.
 
 ### Сборка для Windows
 
@@ -113,6 +113,8 @@ keyPassword=...
 ```
 
 После этого `gradle assembleRelease` соберёт подписанный APK. Без файла подписи release-сборка остаётся неподписанной.
+
+В GitHub Actions APK собирается автоматически и загружается артефактом `Aswain-android` (подписанный release) или `Aswain-android-debug` (debug, если секреты подписи не заданы). Для подписи release-сборки в CI добавь секреты репозитория: `ANDROID_KEYSTORE_BASE64` (keystore в base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
 
 ## Благодарности
 
