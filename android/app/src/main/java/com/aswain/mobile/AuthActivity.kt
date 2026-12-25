@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -16,6 +18,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -27,9 +30,15 @@ import java.net.URLDecoder
  * In-app SoundCloud sign-in. SoundCloud stores the session in the oauth_token cookie; on the
  * mobile site it is host-only for m.soundcloud.com, so every SoundCloud host is checked. The token
  * is returned to MainActivity and validated against /me by the backend.
+ *
+ * Provider buttons (Google, etc.) open a popup via window.open(). Android WebView only creates
+ * that window when multiple-window support is enabled and onCreateWindow() supplies a WebView,
+ * otherwise the tap silently does nothing.
  */
 class AuthActivity : AppCompatActivity() {
+    private lateinit var root: LinearLayout
     private lateinit var webView: WebView
+    private val popups = ArrayList<WebView>()
     private val pollHandler = Handler(Looper.getMainLooper())
     private var finished = false
     // Tokens already present when the login screen opens usually belong to an expired/stale web
@@ -46,12 +55,14 @@ class AuthActivity : AppCompatActivity() {
         }
     }
 
+    private fun activeWebView(): WebView = popups.lastOrNull() ?: webView
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        val root = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0B0A09"))
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -104,52 +115,84 @@ class AuthActivity : AppCompatActivity() {
         }
 
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         snapshotInitialTokens()
+        configure(webView)
+        webView.loadUrl(intent.getStringExtra(EXTRA_START_URL) ?: "https://soundcloud.com/signin")
 
-        webView.settings.apply {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (popups.isNotEmpty()) closePopup(popups.last())
+                else finishCancelled()
+            }
+        })
+    }
+
+    private fun configure(view: WebView) {
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
             useWideViewPort = true
             loadWithOverviewMode = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
             // SoundCloud rejects the default WebView UA ("; wv") on its web-auth flow, so present as regular Chrome.
             userAgentString = "Mozilla/5.0 (Linux; Android 14; CPH2385) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         }
-        webView.webChromeClient = WebChromeClient()
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(v: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                if (finished) return false
+                val popup = WebView(this@AuthActivity).apply {
+                    setBackgroundColor(Color.parseColor("#0B0A09"))
+                }
+                configure(popup)
+                val previous = activeWebView()
+                previous.visibility = View.GONE
+                popups.add(popup)
+                root.addView(popup, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                if (transport == null) {
+                    closePopup(popup)
+                    return false
+                }
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                if (window != null) closePopup(window)
+            }
+        }
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
                 checkUrlForToken(url)
                 return false
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
+            override fun onPageFinished(v: WebView?, url: String?) {
+                super.onPageFinished(v, url)
                 // The mobile site exposes oauth_token to document.cookie; read it as a fallback.
-                view?.evaluateJavascript(
+                v?.evaluateJavascript(
                     "(function(){try{var m=/(?:^|;\\s*)oauth_token=([^;]+)/.exec(document.cookie);return m?decodeURIComponent(m[1]):''}catch(e){return ''}})()"
                 ) { js ->
                     val token = sanitizeExtractedToken(js)
                     if (token.isNotEmpty() && !staleTokens.contains(token)) finishWithToken(token)
-                    else if (token.isNotEmpty()) android.util.Log.d("AswainAuth", "ignored pre-existing js oauth_token")
                 }
                 checkCookies()
             }
-
-            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: android.webkit.WebResourceResponse?) {
-                super.onReceivedHttpError(view, request, errorResponse)
-                if (request?.isForMainFrame == true) {
-                    android.util.Log.w("AswainAuth", "http ${errorResponse?.statusCode} ${request.url}")
-                }
-            }
-
-            override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
-                android.util.Log.w("AswainAuth", "ssl ${error?.primaryError} ${error?.url}")
-                super.onReceivedSslError(view, handler, error)
-            }
         }
-        webView.loadUrl(intent.getStringExtra(EXTRA_START_URL) ?: "https://soundcloud.com/signin")
+    }
+
+    private fun closePopup(popup: WebView) {
+        if (finished) return
+        if (!popups.remove(popup)) return
+        root.removeView(popup)
+        popup.stopLoading()
+        popup.destroy()
+        activeWebView().visibility = View.VISIBLE
     }
 
     override fun onResume() {
@@ -165,6 +208,11 @@ class AuthActivity : AppCompatActivity() {
     override fun onDestroy() {
         finished = true
         pollHandler.removeCallbacks(poller)
+        for (popup in popups) {
+            popup.stopLoading()
+            popup.destroy()
+        }
+        popups.clear()
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
@@ -217,7 +265,6 @@ class AuthActivity : AppCompatActivity() {
 
     private fun snapshotInitialTokens() {
         staleTokens.addAll(tokensFromCookies())
-        android.util.Log.d("AswainAuth", "initial oauth tokens snapshot=${staleTokens.size}")
     }
 
     private fun checkCookies() {

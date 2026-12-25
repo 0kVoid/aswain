@@ -1157,7 +1157,20 @@ std::optional<core::User> SoundCloudClient::fetchMe(std::string* outError) {
     if (!hasAuthToken()) {
         return std::nullopt;
     }
-    const auto resp = apiGet("/me", false);
+    auto resp = apiGet("/me", false);
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+        // A cached public client_id can go stale before the OAuth token does.
+        // Refresh client_id once and retry before declaring the session expired.
+        if (!ensureClientId(true)) {
+            if (outError) {
+                *outError = resp.error.empty()
+                                ? ("HTTP " + std::to_string(resp.statusCode))
+                                : resp.error;
+            }
+            return std::nullopt;
+        }
+        resp = apiGet("/me", false);
+    }
     if (resp.statusCode == 401) {
         if (outError) *outError = "Session expired";
         return std::nullopt;

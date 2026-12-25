@@ -346,6 +346,16 @@ void AppController::progressLoop() {
             break;
         }
         try {
+            if (authRetryPending_.load(std::memory_order_relaxed)) {
+                const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count();
+                if (nowMs >= authRetryAtMs_.load(std::memory_order_relaxed) &&
+                    !authVerifyBusy_.exchange(true)) {
+                    authRetryPending_.store(false);
+                    postTask([this]() { verifySavedSession(); });
+                }
+            }
 #ifdef SOUNDLINE_ENABLE_DJ_MIX
             if (inDj) {
                 const auto dp = audio_.djProgress();
@@ -631,6 +641,8 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         onAuthSuccess(token, {});
     } else if (action == "signOut") {
         postTask([this]() {
+            authRetryPending_.store(false);
+            authRetryAttempt_.store(0);
             scClient_.clearSession();
             {
                 std::scoped_lock lock(userMutex_);
@@ -1271,11 +1283,15 @@ void AppController::onAuthSuccess(const std::string& oauthToken, const std::stri
         return;
     }
     scClient_.setSession(oauthToken, clientId);
+    authRetryPending_.store(false);
+    authRetryAttempt_.store(0);
     postTask([this]() {
         (void)scClient_.ensureClientId(false);
         std::string err;
         auto me = scClient_.fetchMe(&err);
         if (me) {
+            authRetryPending_.store(false);
+            authRetryAttempt_.store(0);
             {
                 std::scoped_lock lock(userMutex_);
                 currentUser_ = me;
@@ -1293,12 +1309,17 @@ void AppController::onAuthSuccess(const std::string& oauthToken, const std::stri
             });
         } else {
             if (err == "Session expired") {
+                authRetryPending_.store(false);
+                authRetryAttempt_.store(0);
                 scClient_.clearSession();
                 {
                     std::scoped_lock lock(userMutex_);
                     currentUser_.reset();
                 }
                 emitAuthState();
+            } else {
+                authRetryAttempt_.store(0);
+                scheduleAuthRetry();
             }
             emitToast("error", err.empty() ? "Failed to verify SoundCloud session" : err);
         }
@@ -1407,6 +1428,7 @@ void AppController::onMiniModeChanged(bool miniMode) {
 }
 
 void AppController::handleBootstrap() {
+    restoreSavedAccountIdentity();
     if (queue_.snapshot().tracks.empty()) {
         const auto savedQ = sessionStore_.loadQueue();
         if (!savedQ.tracks.empty()) {
@@ -1437,8 +1459,15 @@ void AppController::handleBootstrap() {
         devArr.push_back({{"id", d.id}, {"name", d.name}, {"isDefault", d.isDefault}});
     }
 
+    nlohmann::json currentUserJson = nullptr;
+    {
+        std::scoped_lock lock(userMutex_);
+        if (currentUser_) {
+            currentUserJson = core::userToJson(*currentUser_);
+        }
+    }
     emit("bootstrap", {
-        {"user", nullptr},
+        {"user", std::move(currentUserJson)},
         {"settings", {
             {"volume", s.volume},
             {"muted", s.muted},
@@ -1494,45 +1523,8 @@ void AppController::handleBootstrap() {
     postTask([this]() { (void)bypassProxy_.runConnectivityCheck(); });
     handleDiscover(false);
 
-    (void)scClient_.ensureClientId(false);
-    if (scClient_.hasAuthToken()) {
-        std::string err;
-        auto me = scClient_.fetchMe(&err);
-        if (me) {
-            {
-                std::scoped_lock lock(userMutex_);
-                currentUser_ = me;
-            }
-            syncCurrentAccountToStore(*me);
-            emitAuthState();
-            scClient_.refreshLikedIds();
-            scClient_.refreshFollowedArtistIds();
-            scClient_.refreshRepostedTrackIds();
-            emit("likedIdsSynced", {{"ids", scClient_.likedTrackIdsSnapshot()}});
-            emit("socialIdsSynced", {
-                {"followedArtistIds", scClient_.followedArtistIdsSnapshot()},
-                {"repostedTrackIds", scClient_.repostedTrackIdsSnapshot()},
-            });
-            {
-                std::optional<core::Track> restored;
-                {
-                    std::scoped_lock lock(activeTrackMutex_);
-                    if (activeTrack_) {
-                        activeTrack_->liked = scClient_.isTrackLikedLocal(activeTrack_->id);
-                        activeTrack_->reposted = scClient_.isTrackRepostedLocal(activeTrack_->id);
-                        restored = activeTrack_;
-                    }
-                }
-                if (restored) {
-                    emit("likeUpdated", {{"trackId", restored->id}, {"liked", restored->liked}, {"track", core::trackToJson(*restored)}});
-                    emit("repostUpdated", {{"trackId", restored->id}, {"reposted", restored->reposted}});
-                }
-            }
-            handleDiscover(false);
-        } else if (err == "Session expired") {
-            scClient_.clearSession();
-            emitAuthState();
-        }
+    if (scClient_.hasAuthToken() && !authVerifyBusy_.exchange(true)) {
+        verifySavedSession();
     }
     if (scClient_.isTasteRefreshDue(soundcloud::SoundCloudClient::kTasteRefreshIntervalSec)) {
         syncTasteAndEmit(true);
@@ -1575,6 +1567,122 @@ void AppController::emitAccountsState() {
         {"accounts", std::move(list)},
         {"activeUserId", activeId},
     });
+}
+
+void AppController::restoreSavedAccountIdentity() {
+    {
+        std::scoped_lock lock(userMutex_);
+        if (currentUser_) {
+            return;
+        }
+    }
+    const std::string token = scClient_.oauthToken();
+    if (token.empty()) {
+        return;
+    }
+    const auto accounts = sessionStore_.loadAccounts();
+    for (const auto& acc : accounts) {
+        if (acc.oauthToken != token) {
+            continue;
+        }
+        core::User u;
+        u.id = acc.userId;
+        u.username = acc.username;
+        u.avatarUrl = acc.avatarUrl;
+        u.permalinkUrl = acc.permalinkUrl;
+        std::scoped_lock lock(userMutex_);
+        if (!currentUser_ && u.id > 0 && !u.username.empty()) {
+            currentUser_ = std::move(u);
+        }
+        return;
+    }
+}
+
+void AppController::scheduleAuthRetry() {
+    const int attempt = authRetryAttempt_.fetch_add(1);
+    int delaySec = 3;
+    for (int i = 0; i < attempt && delaySec < 120; ++i) {
+        delaySec *= 2;
+    }
+    if (delaySec > 120) {
+        delaySec = 120;
+    }
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+    authRetryAtMs_.store(nowMs + static_cast<int64_t>(delaySec) * 1000);
+    authRetryPending_.store(true);
+}
+
+void AppController::verifySavedSession() {
+    if (shuttingDown_.load()) {
+        authVerifyBusy_.store(false);
+        return;
+    }
+    if (!scClient_.hasAuthToken()) {
+        authVerifyBusy_.store(false);
+        authRetryPending_.store(false);
+        authRetryAttempt_.store(0);
+        return;
+    }
+    const std::string tokenAtStart = scClient_.oauthToken();
+    std::string err;
+    auto me = scClient_.fetchMe(&err);
+    if (scClient_.oauthToken() != tokenAtStart) {
+        authVerifyBusy_.store(false);
+        return;
+    }
+    if (!me) {
+        if (err == "Session expired") {
+            authRetryPending_.store(false);
+            authRetryAttempt_.store(0);
+            scClient_.clearSession();
+            {
+                std::scoped_lock lock(userMutex_);
+                currentUser_.reset();
+            }
+            emitAuthState();
+        } else {
+            // Transient network / client_id resolution failure: keep the persisted
+            // session and optimistic user, then retry with backoff.
+            scheduleAuthRetry();
+        }
+        authVerifyBusy_.store(false);
+        return;
+    }
+    authRetryPending_.store(false);
+    authRetryAttempt_.store(0);
+    {
+        std::scoped_lock lock(userMutex_);
+        currentUser_ = me;
+    }
+    syncCurrentAccountToStore(*me);
+    emitAuthState();
+    scClient_.refreshLikedIds();
+    scClient_.refreshFollowedArtistIds();
+    scClient_.refreshRepostedTrackIds();
+    emit("likedIdsSynced", {{"ids", scClient_.likedTrackIdsSnapshot()}});
+    emit("socialIdsSynced", {
+        {"followedArtistIds", scClient_.followedArtistIdsSnapshot()},
+        {"repostedTrackIds", scClient_.repostedTrackIdsSnapshot()},
+    });
+    {
+        std::optional<core::Track> restored;
+        {
+            std::scoped_lock lock(activeTrackMutex_);
+            if (activeTrack_) {
+                activeTrack_->liked = scClient_.isTrackLikedLocal(activeTrack_->id);
+                activeTrack_->reposted = scClient_.isTrackRepostedLocal(activeTrack_->id);
+                restored = activeTrack_;
+            }
+        }
+        if (restored) {
+            emit("likeUpdated", {{"trackId", restored->id}, {"liked", restored->liked}, {"track", core::trackToJson(*restored)}});
+            emit("repostUpdated", {{"trackId", restored->id}, {"reposted", restored->reposted}});
+        }
+    }
+    handleDiscover(false);
+    authVerifyBusy_.store(false);
 }
 
 void AppController::syncCurrentAccountToStore(const core::User& user) {
@@ -1634,9 +1742,13 @@ void AppController::handleSwitchAccount(int64_t userId) {
     }
 
     scClient_.setSession(target->oauthToken, target->clientId);
+    authRetryPending_.store(false);
+    authRetryAttempt_.store(0);
     std::string err;
     auto me = scClient_.fetchMe(&err);
     if (me) {
+        authRetryPending_.store(false);
+        authRetryAttempt_.store(0);
         ClearCookiesFn clearFn;
         {
             std::scoped_lock lock(cbMutex_);
@@ -1664,6 +1776,10 @@ void AppController::handleSwitchAccount(int64_t userId) {
         emitToast("info", (ru ? "Переключено на " : "Switched to ") + me->username);
     } else {
         emitToast("error", err.empty() ? (ru ? "Сессия аккаунта истекла, войдите заново" : "Account session expired, please sign in again") : err);
+        if (err != "Session expired") {
+            authRetryAttempt_.store(0);
+            scheduleAuthRetry();
+        }
         emitAuthState();
     }
 }

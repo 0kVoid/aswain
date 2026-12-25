@@ -199,7 +199,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Navigation drawer: edge swipe to open, live drag to close
+    // Navigation drawer: live drag to close; free swipe from content is below
     // ------------------------------------------------------------------
 
     var navEl = $("appSidebar");
@@ -244,17 +244,11 @@
         navDrag = null;
         return;
       }
+      if (!isNavOpen()) return;
       var t = e.touches[0];
       var target = e.target;
-      if (isNavOpen()) {
-        if (navEl && navEl.contains(target) && !(target.closest && target.closest(".account-popover"))) {
-          navDrag = { mode: "close", startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
-        }
-        return;
-      }
-      if (isQueueOpen() || isDspOpen() || hasOpenModal()) return;
-      if (t.clientX <= 26) {
-        navDrag = { mode: "open", startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
+      if (navEl && navEl.contains(target) && !(target.closest && target.closest(".account-popover"))) {
+        navDrag = { mode: "close", startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
       }
     }, { passive: true });
 
@@ -412,6 +406,117 @@
     }, { passive: true });
     document.addEventListener("touchcancel", function (e) {
       finishQueueDrag(e, true);
+    }, { passive: true });
+
+    // ------------------------------------------------------------------
+    // Free panel swipes: swipe right anywhere on the content to open the
+    // navigation drawer, swipe left to open the queue / playlist sheet.
+    // Vertical drags and horizontal scrollers are left untouched.
+    // ------------------------------------------------------------------
+
+    var panelDrag = null;
+
+    function canStartPanelSwipe(target) {
+      if (!target || !target.closest) return false;
+      if (!target.closest("#mainView")) return false;
+      if (target.closest("input, textarea, select, [contenteditable='true']")) return false;
+      var el = target;
+      while (el && el !== document.body) {
+        if (el.scrollWidth > el.clientWidth + 4) {
+          var ox = window.getComputedStyle(el).overflowX;
+          if (ox === "auto" || ox === "scroll") return false;
+        }
+        el = el.parentElement;
+      }
+      return true;
+    }
+
+    document.addEventListener("touchstart", function (e) {
+      if (e.touches.length !== 1) {
+        panelDrag = null;
+        return;
+      }
+      panelDrag = null;
+      if (isNavOpen() || isQueueOpen() || isDspOpen() || hasOpenModal()) return;
+      if (!canStartPanelSwipe(e.target)) return;
+      var t = e.touches[0];
+      panelDrag = {
+        startX: t.clientX,
+        startY: t.clientY,
+        startTime: Date.now(),
+        committed: false,
+        mode: "",
+      };
+    }, { passive: true });
+
+    document.addEventListener("touchmove", function (e) {
+      if (!panelDrag) return;
+      if (e.touches.length !== 1) {
+        panelDrag = null;
+        return;
+      }
+      var t = e.touches[0];
+      var dx = t.clientX - panelDrag.startX;
+      var dy = t.clientY - panelDrag.startY;
+      if (!panelDrag.committed) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+          panelDrag = null;
+          return;
+        }
+        if (Math.abs(dx) < 10) return;
+        panelDrag.mode = dx > 0 ? "nav" : "queue";
+        panelDrag.committed = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      if (panelDrag.mode === "nav") {
+        var w = navWidth();
+        paintNavDrag(Math.max(-w, Math.min(0, -w + dx)));
+      } else {
+        var qw = queueWidth();
+        paintQueueDrag(Math.max(0, Math.min(qw, qw + dx)));
+      }
+    }, { passive: false });
+
+    function finishPanelDrag(e, cancelled) {
+      if (!panelDrag) return;
+      var d = panelDrag;
+      panelDrag = null;
+      if (!d.committed) return;
+      if (cancelled) {
+        if (d.mode === "nav") settleNavDrag(false);
+        else clearQueueDrag();
+        return;
+      }
+      var t = e.changedTouches && e.changedTouches[0];
+      var dx = t ? t.clientX - d.startX : 0;
+      var elapsed = Math.max(1, Date.now() - d.startTime);
+      var velocity = Math.abs(dx) / elapsed;
+      if (d.mode === "nav") {
+        var w = navWidth();
+        var open = dx > w * 0.28 || (dx > 24 && velocity > 0.35);
+        settleNavDrag(open);
+      } else {
+        var qw = queueWidth();
+        var dist = -dx;
+        var openQ = dist > qw * 0.28 || (dist > 24 && velocity > 0.35);
+        clearQueueDrag();
+        if (openQ && !isQueueOpen()) {
+          // mainView's touchend handler may already have armed the click guard before this
+          // document-level handler runs; let our own programmatic click through and re-arm below.
+          clickGuardUntil = 0;
+          var toggleQueue = $("btnToggleQueue");
+          if (toggleQueue) toggleQueue.click();
+        }
+      }
+      armClickGuard(420);
+    }
+
+    document.addEventListener("touchend", function (e) {
+      finishPanelDrag(e, false);
+    }, { passive: true });
+    document.addEventListener("touchcancel", function (e) {
+      finishPanelDrag(e, true);
     }, { passive: true });
 
     // ------------------------------------------------------------------

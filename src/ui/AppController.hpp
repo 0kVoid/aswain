@@ -196,6 +196,9 @@ private:
     void emitQueueState();
     void emitAuthState();
     void emitAccountsState();
+    void restoreSavedAccountIdentity();
+    void verifySavedSession();
+    void scheduleAuthRetry();
     void syncCurrentAccountToStore(const core::User& user);
     void handleSwitchAccount(int64_t userId);
     void handleAddAccount();
@@ -246,6 +249,10 @@ private:
 #endif
     std::atomic<bool> waveRefillBusy_{false};
     std::atomic<bool> tasteSyncBusy_{false};
+    std::atomic<bool> authVerifyBusy_{false};
+    std::atomic<bool> authRetryPending_{false};
+    std::atomic<int64_t> authRetryAtMs_{0};
+    std::atomic<int> authRetryAttempt_{0};
     std::atomic<int> consecutiveTrackErrors_{0};
     std::atomic<uint64_t> lastHandledErrorGen_{0};
     std::atomic<int64_t> lastTastePeriodicCheckSec_{0};
