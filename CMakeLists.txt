@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.24)
 project(Aswain VERSION 0.1.0 LANGUAGES C CXX)
 
 if(MSVC)
@@ -86,7 +86,6 @@ add_library(our_core STATIC
     src/core/Settings.cpp
     src/core/DiskCache.cpp
     src/platform/PlatformPaths.cpp
-    src/platform/DeviceSync.cpp
     src/platform/Hotkeys.cpp
     src/platform/DiscordRpc.cpp
     src/platform/SmtcController.cpp

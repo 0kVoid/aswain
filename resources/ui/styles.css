@@ -4213,48 +4213,6 @@ html[data-win-hidden="1"] * {
   min-width: 0;
 }
 
-.device-sync-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 190px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.device-sync-btn.hidden {
-  display: none;
-}
-
-.device-sync-btn .device-sync-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: rgba(150, 214, 190, 0.78);
-  box-shadow: 0 0 8px rgba(140, 230, 190, 0.45);
-}
-
-.device-sync-btn.is-playing {
-  border-color: rgba(150, 230, 195, 0.4);
-  color: #dff6ea;
-}
-
-.device-sync-btn.is-playing .device-sync-dot {
-  background: #9be8c2;
-  animation: deviceSyncPulse 1.4s ease-in-out infinite;
-}
-
-.device-sync-btn .device-sync-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-@keyframes deviceSyncPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
-}
-
 .codec-label {
   font-family: var(--font-mono);
   font-size: 10.5px;

@@ -5,7 +5,6 @@
 #include "core/PlaybackQueue.hpp"
 #include "core/Settings.hpp"
 #include "platform/DiscordRpc.hpp"
-#include "platform/DeviceSync.hpp"
 #include "platform/Hotkeys.hpp"
 #include "platform/PlatformPaths.hpp"
 #include "soundcloud/RuBypassProxy.hpp"
@@ -194,8 +193,6 @@ private:
     void updateExternalIntegrations(const audio::PlaybackProgress& p);
     void pushDiscordPresenceLocked(const std::optional<core::Track>& tr, audio::PlaybackState state, double posSec, double durSec);
     void emitNetworkStatus(const soundcloud::NetworkStatus& st);
-    void emitDeviceSyncState(bool force = false);
-    void takeOverFromPhone(const nlohmann::json& state);
     void emitQueueState();
     void emitAuthState();
     void emitAccountsState();
@@ -218,9 +215,6 @@ private:
     core::PlaybackQueue queue_;
     audio::AudioEngine audio_;
     platform::DiscordRpc discord_;
-    platform::DeviceSync deviceSync_;
-    std::string lastDeviceSyncSig_;
-    int deviceSyncTickCounter_ = 0;
 
     mutable std::mutex settingsMutex_;
     core::AppSettings settings_;

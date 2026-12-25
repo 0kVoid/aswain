@@ -10,8 +10,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -222,7 +220,7 @@ internal fun trackFromUiPayload(item: JSONObject): Track? {
     )
 }
 
-class AppBackend(private val prefs: Prefs) : SyncServer.Callback {
+class AppBackend(private val prefs: Prefs) {
     val api = SoundCloudApi(prefs)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -268,136 +266,6 @@ class AppBackend(private val prefs: Prefs) : SyncServer.Callback {
     private var waveMode = "taste"
     private var initialized = false
     private var lastMainTick = 0L
-    private var syncServer: SyncServer? = null
-
-    init {
-        try {
-            val server = SyncServer(this)
-            syncServer = server
-            server.start()
-        } catch (_: Exception) {
-        }
-    }
-
-    // ------------------------------------------------------- LAN device sync
-
-    override fun onSyncState(): JSONObject {
-        val tr = activeTrack
-        val active = lastState == "playing" || lastState == "buffering"
-        val posMs = when (lastState) {
-            "idle", "ended", "error" -> 0L
-            else -> lastPositionMs.coerceAtLeast(0L)
-        }
-        return JSONObject()
-            .put("app", "aswain")
-            .put("proto", SyncServer.PROTO)
-            .put("device", SyncServer.deviceName())
-            .put("hasTrack", tr != null)
-            .put("playing", active)
-            .put("state", lastState)
-            .put("positionMs", posMs)
-            .put("durationMs", tr?.durationMs ?: 0L)
-            .put("track", tr?.toJson() ?: JSONObject.NULL)
-            .put("ts", System.currentTimeMillis())
-    }
-
-    override fun onSyncPause(): JSONObject {
-        val latch = CountDownLatch(1)
-        runOnMain {
-            try {
-                val svc = service
-                if (lastState == "playing" || lastState == "buffering") {
-                    if (svc != null && svc.hasMedia) {
-                        // Capture the live position before pausing so a handoff resumes accurately.
-                        try {
-                            lastPositionMs = svc.positionMs.coerceAtLeast(0L)
-                        } catch (_: Exception) {
-                        }
-                        svc.pause()
-                    }
-                    lastState = "paused"
-                    persistQueueState()
-                }
-            } finally {
-                latch.countDown()
-            }
-        }
-        try {
-            latch.await(1500, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-        }
-        return onSyncState()
-    }
-
-    override fun onSyncResume(): JSONObject {
-        val latch = CountDownLatch(1)
-        runOnMain {
-            try {
-                val svc = service
-                if (lastState == "paused" && svc != null && svc.hasMedia) {
-                    svc.resume()
-                    lastState = "buffering"
-                } else if (lastState != "playing" && lastState != "buffering" && activeTrack != null) {
-                    playCurrentInQueue()
-                }
-            } finally {
-                latch.countDown()
-            }
-        }
-        try {
-            latch.await(1500, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-        }
-        return onSyncState()
-    }
-
-    override fun onSyncHandoff(payload: JSONObject): JSONObject {
-        val trackObj = payload.optJSONObject("track")
-            ?: return JSONObject().put("ok", false).put("error", "track required").put("state", onSyncState())
-        val tr = Track.fromUiJson(trackObj)
-            ?: return JSONObject().put("ok", false).put("error", "invalid track").put("state", onSyncState())
-        val posMs = payload.optLong("positionMs", 0L).coerceAtLeast(0L)
-        val autoplay = payload.optBoolean("autoplay", true)
-        val gen = playGen.incrementAndGet()
-        if (!autoplay) {
-            runOnMain {
-                try {
-                    service?.stopAndClear()
-                } catch (_: Exception) {
-                }
-                activeTrack = tr
-                lastState = "paused"
-                pendingSeekMs = posMs
-                lastPositionMs = posMs
-                activeContext = PlaybackContext()
-                synchronized(queueLock) {
-                    queue.setQueue(listOf(tr), 0)
-                }
-                emitQueueState()
-                emitNowPlaying(tr, tr.isSnipped, "")
-                emitProgress("paused", posMs / 1000.0, tr.durationMs / 1000.0, 0.0, "")
-                persistQueueState()
-            }
-            return JSONObject().put("ok", true).put("state", onSyncState())
-        }
-        pendingSeekMs = posMs
-        lastPositionMs = posMs
-        activeTrack = tr
-        lastState = "buffering"
-        activeContext = PlaybackContext()
-        synchronized(queueLock) {
-            queue.setQueue(listOf(tr), 0)
-        }
-        emitQueueState()
-        // playTrackObject bumps playGen itself; run on main so it stops the current ExoPlayer instantly.
-        runOnMain {
-            if (playGen.get() == gen) {
-                playTrackObject(tr)
-                toast("info", tr("Продолжаем на телефоне: ", "Continuing on phone: ") + tr.title)
-            }
-        }
-        return JSONObject().put("ok", true).put("state", onSyncState())
-    }
 
     // ------------------------------------------------------------- Infrastructure
 

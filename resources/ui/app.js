@@ -1043,16 +1043,6 @@
       summary: "",
     },
     audioDevices: [],
-    deviceSync: {
-      online: false,
-      device: "",
-      remotePlaying: false,
-      remoteHasTrack: false,
-      trackTitle: "",
-      trackArtist: "",
-      positionSec: 0,
-      durationSec: 0,
-    },
     cacheBytes: 0,
     view: "discover",
     routeStack: [{ view: "discover" }],
@@ -1507,36 +1497,6 @@
     if (maxEl && resEl) {
       maxEl.classList.toggle("hidden", state.windowMaximized);
       resEl.classList.toggle("hidden", !state.windowMaximized);
-    }
-  }
-
-  function updateDeviceSyncUi() {
-    const btn = document.getElementById("btnDeviceSync");
-    if (!btn) return;
-    const ds = state.deviceSync || {};
-    const online = Boolean(ds.online);
-    btn.classList.toggle("hidden", !online);
-    if (!online) {
-      btn.classList.remove("is-playing");
-      return;
-    }
-    const ru = (state.settings.language || "ru") !== "en";
-    const playing = Boolean(ds.remotePlaying);
-    btn.classList.toggle("is-playing", playing);
-    const labelEl = document.getElementById("deviceSyncLabel");
-    if (labelEl) {
-      if (playing) {
-        labelEl.textContent = ru ? "Телефон играет" : "Phone playing";
-      } else {
-        labelEl.textContent = ru ? "Телефон на связи" : "Phone connected";
-      }
-    }
-    const device = ds.device || "Android";
-    if (playing) {
-      const title = ds.trackTitle ? `${ds.trackTitle}${ds.trackArtist ? " — " + ds.trackArtist : ""}` : device;
-      btn.title = (ru ? "Играет на телефоне: " : "Playing on phone: ") + title + (ru ? " · Нажмите, чтобы продолжить на ПК" : " · Click to continue on PC");
-    } else {
-      btn.title = (ru ? "Подключено устройство: " : "Connected device: ") + device;
     }
   }
 
@@ -5662,11 +5622,6 @@
           if (state.view === "settings") renderMain();
           break;
 
-        case "deviceSyncState":
-          state.deviceSync = { ...state.deviceSync, ...p };
-          updateDeviceSyncUi();
-          break;
-
         case "navAction":
           if (p.dir === "back") goBack();
           else if (p.dir === "forward") goForward();
@@ -6596,14 +6551,6 @@
   document.getElementById("playerContextBtn").addEventListener("click", openActiveContext);
   document.getElementById("btnClearQueue").addEventListener("click", () => send("clearQueue"));
   document.getElementById("btnPlayPause").addEventListener("click", () => send("togglePlayPause"));
-  const btnDeviceSyncEl = document.getElementById("btnDeviceSync");
-  if (btnDeviceSyncEl) {
-    btnDeviceSyncEl.addEventListener("click", () => {
-      const ds = state.deviceSync || {};
-      if (ds.online && ds.remotePlaying) send("takeOverFromPhone");
-      else send("deviceSyncRefresh");
-    });
-  }
   document.getElementById("btnNext").addEventListener("click", () => send("nextTrack"));
   document.getElementById("btnPrev").addEventListener("click", () => send("prevTrack"));
   document.getElementById("btnShuffle").addEventListener("click", () => send("toggleShuffle"));

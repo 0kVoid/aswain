@@ -213,8 +213,9 @@ class MainActivity : AppCompatActivity(), AppHost {
     }
 
     override fun onDestroy() {
-        backend.setEmitter(null)
-        backend.host = null
+        // Do not clear the shared emitter here: a newer activity instance may already own it.
+        // The emitter closure checks isDestroyed/isFinishing and is replaced on the next onCreate.
+        if (backend.host === this) backend.host = null
         if (serviceBound) {
             try {
                 unbindService(serviceConnection)

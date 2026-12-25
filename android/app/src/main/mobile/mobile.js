@@ -99,31 +99,6 @@
           closeNav();
         }
       });
-      // Swipe left on the drawer to close it.
-      var startX = 0;
-      var startY = 0;
-      var tracking = false;
-      sidebar.addEventListener(
-        "touchstart",
-        function (e) {
-          if (!isNavOpen() || e.touches.length !== 1) return;
-          startX = e.touches[0].clientX;
-          startY = e.touches[0].clientY;
-          tracking = true;
-        },
-        { passive: true }
-      );
-      sidebar.addEventListener(
-        "touchend",
-        function (e) {
-          if (!tracking || e.changedTouches.length !== 1) return;
-          tracking = false;
-          var dx = e.changedTouches[0].clientX - startX;
-          var dy = e.changedTouches[0].clientY - startY;
-          if (dx < -55 && Math.abs(dx) > Math.abs(dy) * 1.4) closeNav();
-        },
-        { passive: true }
-      );
     }
 
     // Queue drawer: mirror its .collapsed state onto <body> for the backdrop.
@@ -184,6 +159,574 @@
       closeDsp();
     }, { passive: false });
 
+    // ------------------------------------------------------------------
+    // Shared gesture helpers
+    // ------------------------------------------------------------------
+
+    var clickGuardUntil = 0;
+    function armClickGuard(ms) {
+      clickGuardUntil = Date.now() + (ms || 420);
+    }
+    // Registered early in capture phase so a swipe never turns into a tap on whatever was underneath.
+    document.addEventListener("click", function (e) {
+      if (clickGuardUntil && Date.now() <= clickGuardUntil) {
+        clickGuardUntil = 0;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+    // A fresh touch is a deliberate tap: do not swallow it just because it followed a swipe quickly.
+    document.addEventListener("touchstart", function () {
+      clickGuardUntil = 0;
+    }, true);
+
+    function isQueueOpen() {
+      var qd = $("queueDrawer");
+      return Boolean(qd && !qd.classList.contains("collapsed"));
+    }
+
+    function isDspOpen() {
+      return Boolean(dspPopoverEl && !dspPopoverEl.classList.contains("hidden"));
+    }
+
+    function closeQueue() {
+      var closeBtn = $("btnCloseQueue");
+      if (closeBtn) closeBtn.click();
+    }
+
+    function hasOpenModal() {
+      return Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
+    }
+
+    // ------------------------------------------------------------------
+    // Navigation drawer: edge swipe to open, live drag to close
+    // ------------------------------------------------------------------
+
+    var navEl = $("appSidebar");
+    var navDrag = null;
+
+    function navWidth() {
+      if (!navEl) return 302;
+      return navEl.getBoundingClientRect().width || navEl.offsetWidth || 302;
+    }
+
+    function paintNavDrag(offset) {
+      if (!navEl) return;
+      var w = navWidth();
+      var clamped = Math.max(-w, Math.min(0, offset));
+      var progress = Math.max(0, Math.min(1, 1 - Math.abs(clamped) / w));
+      navEl.style.transition = "none";
+      navEl.style.visibility = "visible";
+      navEl.style.transform = "translate3d(" + clamped + "px, 0, 0)";
+      navBackdrop.style.transition = "none";
+      navBackdrop.style.opacity = String(progress);
+      navBackdrop.style.pointerEvents = progress > 0.02 ? "auto" : "none";
+    }
+
+    function clearNavDrag() {
+      if (navEl) {
+        navEl.style.transition = "";
+        navEl.style.visibility = "";
+        navEl.style.transform = "";
+      }
+      navBackdrop.style.transition = "";
+      navBackdrop.style.opacity = "";
+      navBackdrop.style.pointerEvents = "";
+    }
+
+    function settleNavDrag(open) {
+      document.body.classList.toggle("aswain-nav-open", open);
+      clearNavDrag();
+    }
+
+    document.addEventListener("touchstart", function (e) {
+      if (e.touches.length !== 1) {
+        navDrag = null;
+        return;
+      }
+      var t = e.touches[0];
+      var target = e.target;
+      if (isNavOpen()) {
+        if (navEl && navEl.contains(target) && !(target.closest && target.closest(".account-popover"))) {
+          navDrag = { mode: "close", startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
+        }
+        return;
+      }
+      if (isQueueOpen() || isDspOpen() || hasOpenModal()) return;
+      if (t.clientX <= 26) {
+        navDrag = { mode: "open", startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
+      }
+    }, { passive: true });
+
+    document.addEventListener("touchmove", function (e) {
+      if (!navDrag) return;
+      if (e.touches.length !== 1) {
+        navDrag = null;
+        clearNavDrag();
+        return;
+      }
+      var t = e.touches[0];
+      var dx = t.clientX - navDrag.startX;
+      var dy = t.clientY - navDrag.startY;
+      if (!navDrag.committed) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+          navDrag = null;
+          return;
+        }
+        if (navDrag.mode === "open" && dx <= 0) {
+          navDrag = null;
+          return;
+        }
+        if (navDrag.mode === "close" && dx >= 0) {
+          navDrag = null;
+          return;
+        }
+        navDrag.committed = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      var w = navWidth();
+      paintNavDrag(navDrag.mode === "open" ? -w + Math.max(0, dx) : Math.min(0, dx));
+    }, { passive: false });
+
+    function finishNavDrag(e, cancelled) {
+      if (!navDrag) return;
+      var d = navDrag;
+      navDrag = null;
+      if (!d.committed) return;
+      if (cancelled) {
+        settleNavDrag(d.mode === "close");
+        return;
+      }
+      var t = e.changedTouches && e.changedTouches[0];
+      var dx = t ? t.clientX - d.startX : 0;
+      var elapsed = Math.max(1, Date.now() - d.startTime);
+      var velocity = Math.abs(dx) / elapsed;
+      var w = navWidth();
+      var open;
+      if (d.mode === "open") {
+        open = dx > w * 0.28 || (dx > 24 && velocity > 0.35);
+      } else {
+        open = !(dx < -w * 0.22 || (dx < -24 && velocity > 0.35));
+      }
+      settleNavDrag(open);
+      armClickGuard(420);
+    }
+
+    document.addEventListener("touchend", function (e) {
+      finishNavDrag(e, false);
+    }, { passive: true });
+    document.addEventListener("touchcancel", function (e) {
+      finishNavDrag(e, true);
+    }, { passive: true });
+
+    // ------------------------------------------------------------------
+    // Queue sheet: live swipe-right to close
+    // ------------------------------------------------------------------
+
+    var queueEl = $("queueDrawer");
+    var queueDrag = null;
+
+    function queueWidth() {
+      if (!queueEl) return 360;
+      return queueEl.getBoundingClientRect().width || queueEl.offsetWidth || 360;
+    }
+
+    function paintQueueDrag(offset) {
+      if (!queueEl) return;
+      var w = queueWidth();
+      var clamped = Math.max(0, Math.min(w, offset));
+      queueEl.style.transition = "none";
+      queueEl.style.transform = "translate3d(" + clamped + "px, 0, 0)";
+      queueBackdrop.style.transition = "none";
+      queueBackdrop.style.opacity = String(Math.max(0, 1 - clamped / w));
+      queueBackdrop.style.pointerEvents = "auto";
+    }
+
+    function clearQueueDrag() {
+      if (queueEl) {
+        queueEl.style.transition = "";
+        queueEl.style.transform = "";
+      }
+      queueBackdrop.style.transition = "";
+      queueBackdrop.style.opacity = "";
+      queueBackdrop.style.pointerEvents = "";
+    }
+
+    document.addEventListener("touchstart", function (e) {
+      if (e.touches.length !== 1 || !isQueueOpen() || !queueEl) {
+        queueDrag = null;
+        return;
+      }
+      if (!queueEl.contains(e.target)) return;
+      var t = e.touches[0];
+      queueDrag = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
+    }, { passive: true });
+
+    document.addEventListener("touchmove", function (e) {
+      if (!queueDrag) return;
+      if (e.touches.length !== 1) {
+        queueDrag = null;
+        clearQueueDrag();
+        return;
+      }
+      var t = e.touches[0];
+      var dx = t.clientX - queueDrag.startX;
+      var dy = t.clientY - queueDrag.startY;
+      if (!queueDrag.committed) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (dx <= 0 || Math.abs(dy) > Math.abs(dx) * 1.15) {
+          queueDrag = null;
+          return;
+        }
+        queueDrag.committed = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      paintQueueDrag(Math.max(0, dx));
+    }, { passive: false });
+
+    function finishQueueDrag(e, cancelled) {
+      if (!queueDrag) return;
+      var d = queueDrag;
+      queueDrag = null;
+      if (!d.committed) return;
+      if (cancelled) {
+        clearQueueDrag();
+        return;
+      }
+      var t = e.changedTouches && e.changedTouches[0];
+      var dx = t ? t.clientX - d.startX : 0;
+      var elapsed = Math.max(1, Date.now() - d.startTime);
+      var velocity = dx / elapsed;
+      var w = queueWidth();
+      var shouldClose = dx > w * 0.24 || (dx > 28 && velocity > 0.35);
+      if (shouldClose) {
+        closeQueue();
+      }
+      clearQueueDrag();
+      armClickGuard(420);
+    }
+
+    document.addEventListener("touchend", function (e) {
+      finishQueueDrag(e, false);
+    }, { passive: true });
+    document.addEventListener("touchcancel", function (e) {
+      finishQueueDrag(e, true);
+    }, { passive: true });
+
+    // ------------------------------------------------------------------
+    // Player bar: swipe left/right = previous/next, swipe up = open Now Playing
+    // ------------------------------------------------------------------
+
+    var playerBarEl = $("playerBar");
+    var playerTrackEl = playerBarEl ? playerBarEl.querySelector(".player-track") : null;
+    var playerDrag = null;
+    var playerResetTimer = 0;
+
+    function resetPlayerDragVisual(animate) {
+      if (!playerTrackEl) return;
+      clearTimeout(playerResetTimer);
+      if (animate) {
+        playerTrackEl.style.transition = "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease";
+      } else {
+        playerTrackEl.style.transition = "";
+      }
+      playerTrackEl.style.transform = "";
+      playerTrackEl.style.opacity = "";
+      if (animate) {
+        playerResetTimer = setTimeout(function () {
+          if (playerTrackEl) playerTrackEl.style.transition = "";
+        }, 200);
+      }
+    }
+
+    if (playerBarEl && playerTrackEl) {
+      playerBarEl.addEventListener("touchstart", function (e) {
+        if (e.touches.length !== 1 || playerBarEl.classList.contains("is-idle")) {
+          playerDrag = null;
+          return;
+        }
+        var target = e.target;
+        if (target.closest && target.closest(".transport-controls, .waveform-row, .player-right, .dsp-popover")) {
+          playerDrag = null;
+          return;
+        }
+        if (isNavOpen() || isQueueOpen() || isDspOpen() || hasOpenModal()) {
+          playerDrag = null;
+          return;
+        }
+        var t = e.touches[0];
+        clearTimeout(playerResetTimer);
+        playerTrackEl.style.transition = "none";
+        playerDrag = {
+          startX: t.clientX,
+          startY: t.clientY,
+          startTime: Date.now(),
+          axis: "",
+          dx: 0,
+          dy: 0,
+        };
+      }, { passive: true });
+
+      playerBarEl.addEventListener("touchmove", function (e) {
+        if (!playerDrag) return;
+        if (e.touches.length !== 1) {
+          playerDrag = null;
+          resetPlayerDragVisual(true);
+          return;
+        }
+        var t = e.touches[0];
+        var dx = t.clientX - playerDrag.startX;
+        var dy = t.clientY - playerDrag.startY;
+        if (!playerDrag.axis) {
+          if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+          if (Math.abs(dx) >= Math.abs(dy) * 1.15) {
+            playerDrag.axis = "x";
+          } else if (dy < 0 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+            playerDrag.axis = "up";
+          } else {
+            playerDrag = null;
+            resetPlayerDragVisual(true);
+            return;
+          }
+        }
+        if (e.cancelable) e.preventDefault();
+        playerDrag.dx = dx;
+        playerDrag.dy = dy;
+        if (playerDrag.axis === "x") {
+          var shift = Math.max(-92, Math.min(92, dx * 0.42));
+          playerTrackEl.style.transform = "translate3d(" + shift + "px, 0, 0)";
+          playerTrackEl.style.opacity = String(Math.max(0.5, 1 - Math.abs(dx) / 360));
+        } else {
+          var lift = Math.max(-34, dy * 0.28);
+          playerTrackEl.style.transform = "translate3d(0, " + lift + "px, 0)";
+          playerTrackEl.style.opacity = String(Math.max(0.6, 1 + lift / 120));
+        }
+      }, { passive: false });
+
+      var finishPlayerDrag = function (cancelled) {
+        if (!playerDrag) return;
+        var d = playerDrag;
+        playerDrag = null;
+        resetPlayerDragVisual(true);
+        if (cancelled || !d.axis) return;
+        var elapsed = Math.max(1, Date.now() - d.startTime);
+        var vx = Math.abs(d.dx) / elapsed;
+        var vy = Math.abs(d.dy) / elapsed;
+        if (d.axis === "x" && (Math.abs(d.dx) >= 56 || (Math.abs(d.dx) >= 28 && vx > 0.45))) {
+          var btn = $(d.dx < 0 ? "btnNext" : "btnPrev");
+          if (btn) btn.click();
+        } else if (d.axis === "up" && (d.dy <= -46 || (d.dy <= -24 && vy > 0.45))) {
+          if (!document.querySelector("#mainView .now-stage")) {
+            var openBtn = $("btnOpenNowPlaying");
+            if (openBtn) openBtn.click();
+          }
+        }
+        armClickGuard(420);
+      };
+
+      playerBarEl.addEventListener("touchend", function () {
+        finishPlayerDrag(false);
+      }, { passive: true });
+      playerBarEl.addEventListener("touchcancel", function () {
+        finishPlayerDrag(true);
+      }, { passive: true });
+    }
+
+    // ------------------------------------------------------------------
+    // DSP sheet: swipe the header down to dismiss
+    // ------------------------------------------------------------------
+
+    var dspHeadEl = dspPopoverEl ? dspPopoverEl.querySelector(".dsp-head") : null;
+    var dspDrag = null;
+
+    function resetDspDrag(animate) {
+      if (!dspPopoverEl) return;
+      dspPopoverEl.style.transition = animate ? "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)" : "";
+      dspPopoverEl.style.transform = "";
+      if (animate) {
+        setTimeout(function () {
+          if (dspPopoverEl) dspPopoverEl.style.transition = "";
+        }, 200);
+      }
+    }
+
+    if (dspPopoverEl && dspHeadEl) {
+      dspHeadEl.addEventListener("touchstart", function (e) {
+        if (e.touches.length !== 1 || !isDspOpen()) {
+          dspDrag = null;
+          return;
+        }
+        var t = e.touches[0];
+        dspDrag = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false };
+      }, { passive: true });
+      dspHeadEl.addEventListener("touchmove", function (e) {
+        if (!dspDrag) return;
+        if (e.touches.length !== 1) {
+          dspDrag = null;
+          resetDspDrag(true);
+          return;
+        }
+        var t = e.touches[0];
+        var dx = t.clientX - dspDrag.startX;
+        var dy = t.clientY - dspDrag.startY;
+        if (!dspDrag.committed) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 1.15) {
+            dspDrag = null;
+            return;
+          }
+          dspDrag.committed = true;
+        }
+        if (e.cancelable) e.preventDefault();
+        dspPopoverEl.style.transition = "none";
+        dspPopoverEl.style.transform = "translate3d(0, " + Math.min(220, dy * 0.6) + "px, 0)";
+      }, { passive: false });
+      var finishDspDrag = function (e, cancelled) {
+        if (!dspDrag) return;
+        var d = dspDrag;
+        dspDrag = null;
+        if (!d.committed) return;
+        if (cancelled) {
+          resetDspDrag(true);
+          return;
+        }
+        var t = e.changedTouches && e.changedTouches[0];
+        var dy = t ? t.clientY - d.startY : 0;
+        var elapsed = Math.max(1, Date.now() - d.startTime);
+        var shouldClose = dy > 64 || (dy > 28 && dy / elapsed > 0.45);
+        resetDspDrag(true);
+        if (shouldClose) closeDsp();
+        armClickGuard(420);
+      };
+      dspHeadEl.addEventListener("touchend", function (e) {
+        finishDspDrag(e, false);
+      }, { passive: true });
+      dspHeadEl.addEventListener("touchcancel", function (e) {
+        finishDspDrag(e, true);
+      }, { passive: true });
+    }
+
+    // ------------------------------------------------------------------
+    // Touch scrubbing for the bottom waveform (app.js only binds mouse events)
+    // ------------------------------------------------------------------
+
+    var waveWrapEl = $("waveformWrap");
+    if (waveWrapEl) {
+      var waveScrubId = null;
+      var wavePendingSec = null;
+      var waveRaf = 0;
+
+      var waveParseTime = function (text) {
+        if (!text) return 0;
+        var parts = String(text).trim().split(":");
+        if (parts.length < 2) return 0;
+        var total = 0;
+        for (var i = 0; i < parts.length; i++) {
+          var n = Number(parts[i]);
+          if (!isFinite(n)) return 0;
+          total = total * 60 + n;
+        }
+        return total;
+      };
+
+      var waveFormatTime = function (sec) {
+        if (!isFinite(sec) || sec < 0) sec = 0;
+        var total = Math.floor(sec);
+        var hrs = Math.floor(total / 3600);
+        var mins = Math.floor((total % 3600) / 60);
+        var secs = total % 60;
+        if (hrs > 0) return hrs + ":" + String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+        return mins + ":" + String(secs).padStart(2, "0");
+      };
+
+      var waveSendSeek = function (sec) {
+        try {
+          window.chrome.webview.postMessage({ action: "seek", payload: { seconds: sec } });
+        } catch (_) {}
+      };
+
+      var waveScheduleSeek = function (sec) {
+        wavePendingSec = sec;
+        if (waveRaf) return;
+        waveRaf = requestAnimationFrame(function () {
+          waveRaf = 0;
+          var pending = wavePendingSec;
+          wavePendingSec = null;
+          if (pending != null) waveSendSeek(pending);
+        });
+      };
+
+      var waveRatioFromX = function (clientX) {
+        var rect = waveWrapEl.getBoundingClientRect();
+        if (!rect.width) return 0;
+        return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      };
+
+      var waveApplyScrub = function (clientX, immediate) {
+        var dur = waveParseTime($("timeDuration") ? $("timeDuration").textContent : "");
+        if (dur <= 0) return;
+        var ratio = waveRatioFromX(clientX);
+        var target = ratio * dur;
+        var elapsedEl = $("timeElapsed");
+        if (elapsedEl) elapsedEl.textContent = waveFormatTime(target);
+        var badge = $("waveformHoverTime");
+        if (badge) {
+          badge.textContent = waveFormatTime(target);
+          badge.style.left = (ratio * 100) + "%";
+          badge.classList.remove("hidden");
+        }
+        if (immediate) {
+          if (waveRaf) {
+            cancelAnimationFrame(waveRaf);
+            waveRaf = 0;
+          }
+          wavePendingSec = null;
+          waveSendSeek(target);
+        } else {
+          waveScheduleSeek(target);
+        }
+      };
+
+      var waveEndScrub = function (e) {
+        if (waveScrubId == null) return;
+        if (e && e.pointerId != null && e.pointerId !== waveScrubId) return;
+        var clientX = e && e.clientX != null ? e.clientX : null;
+        if (clientX != null && e.type === "pointerup") waveApplyScrub(clientX, true);
+        else if (waveRaf) {
+          cancelAnimationFrame(waveRaf);
+          waveRaf = 0;
+          if (wavePendingSec != null) {
+            waveSendSeek(wavePendingSec);
+            wavePendingSec = null;
+          }
+        }
+        waveScrubId = null;
+        var badge = $("waveformHoverTime");
+        if (badge) badge.classList.add("hidden");
+      };
+
+      waveWrapEl.addEventListener("pointerdown", function (e) {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        if (e.pointerType === "mouse") return; // desktop mouse scrubbing is already handled by app.js
+        e.preventDefault();
+        e.stopPropagation();
+        waveScrubId = e.pointerId;
+        try {
+          waveWrapEl.setPointerCapture(e.pointerId);
+        } catch (_) {}
+        waveApplyScrub(e.clientX, false);
+      });
+      waveWrapEl.addEventListener("pointermove", function (e) {
+        if (waveScrubId == null || e.pointerId !== waveScrubId) return;
+        e.preventDefault();
+        waveApplyScrub(e.clientX, false);
+      });
+      waveWrapEl.addEventListener("pointerup", waveEndScrub);
+      waveWrapEl.addEventListener("pointercancel", waveEndScrub);
+      waveWrapEl.addEventListener("lostpointercapture", waveEndScrub);
+    }
+
     // Hardware / gesture back handling, called from MainActivity.
     // Order: transient overlays first, then in-app route history, then (only at root) background.
     window.__aswainHandleBack = function () {
@@ -228,37 +771,110 @@
     };
 
     // A drag used for scrolling must never be interpreted as a tap that starts playback.
-    var tapStartX = 0, tapStartY = 0, tapMoved = false, tapActive = false, lastDragEnd = 0;
+    // The same touch stream also powers "pull down to dismiss" on the Now Playing screen.
+    var tapStartX = 0, tapStartY = 0, tapMoved = false, tapActive = false;
+    var nowPull = null;
+    var nowResetTimer = 0;
     var mainViewEl = $("mainView");
+
+    function resetNowPullVisual(animate) {
+      if (!mainViewEl) return;
+      var stage = mainViewEl.querySelector(".now-stage");
+      if (!stage) return;
+      clearTimeout(nowResetTimer);
+      stage.style.transition = animate ? "transform 190ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 190ms ease" : "";
+      stage.style.transform = "";
+      stage.style.opacity = "";
+      if (animate) {
+        nowResetTimer = setTimeout(function () {
+          var s = mainViewEl.querySelector(".now-stage");
+          if (s) s.style.transition = "";
+        }, 210);
+      }
+    }
+
     if (mainViewEl) {
       mainViewEl.addEventListener("touchstart", function (e) {
-        if (e.touches.length !== 1) { tapActive = false; return; }
+        if (e.touches.length !== 1) {
+          tapActive = false;
+          nowPull = null;
+          return;
+        }
+        var t = e.touches[0];
         tapActive = true;
         tapMoved = false;
-        tapStartX = e.touches[0].clientX;
-        tapStartY = e.touches[0].clientY;
+        tapStartX = t.clientX;
+        tapStartY = t.clientY;
+        nowPull = null;
+        if (mainViewEl.querySelector(".now-stage") && mainViewEl.scrollTop <= 0) {
+          var target = e.target;
+          if (!(target.closest && target.closest("input, textarea, select"))) {
+            nowPull = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), committed: false, dy: 0 };
+          }
+        }
       }, { passive: true });
+
       mainViewEl.addEventListener("touchmove", function (e) {
-        if (!tapActive || e.touches.length !== 1) return;
-        var dx = e.touches[0].clientX - tapStartX;
-        var dy = e.touches[0].clientY - tapStartY;
-        if (Math.abs(dx) > 12 || Math.abs(dy) > 12) tapMoved = true;
-      }, { passive: true });
-      mainViewEl.addEventListener("touchend", function () {
+        if (e.touches.length !== 1) return;
+        var t = e.touches[0];
+        var dx = t.clientX - tapStartX;
+        var dy = t.clientY - tapStartY;
+        if (tapActive && !tapMoved && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) tapMoved = true;
+
+        if (nowPull) {
+          var pdx = t.clientX - nowPull.startX;
+          var pdy = t.clientY - nowPull.startY;
+          if (!nowPull.committed) {
+            if (pdy > 10 && pdy > Math.abs(pdx) * 1.2 && mainViewEl.scrollTop <= 0) {
+              nowPull.committed = true;
+            } else if (pdy < -8 || Math.abs(pdx) > 14) {
+              nowPull = null;
+              return;
+            } else {
+              return;
+            }
+          }
+          if (e.cancelable) e.preventDefault();
+          nowPull.dy = pdy;
+          var stage = mainViewEl.querySelector(".now-stage");
+          if (stage) {
+            clearTimeout(nowResetTimer);
+            stage.style.transition = "none";
+            stage.style.transform = "translate3d(0, " + Math.max(0, Math.min(180, pdy * 0.42)) + "px, 0)";
+            stage.style.opacity = String(Math.max(0.5, 1 - pdy / 560));
+          }
+        }
+      }, { passive: false });
+
+      var finishMainTouch = function (cancelled) {
+        if (nowPull) {
+          var pull = nowPull;
+          nowPull = null;
+          if (pull.committed) {
+            resetNowPullVisual(true);
+            if (!cancelled) {
+              var elapsed = Math.max(1, Date.now() - pull.startTime);
+              var shouldBack = pull.dy >= 88 || (pull.dy >= 40 && pull.dy / elapsed > 0.5);
+              if (shouldBack) {
+                var backBtn = $("btnNavBack");
+                if (backBtn && !backBtn.disabled) backBtn.click();
+              }
+            }
+            armClickGuard(420);
+          }
+        }
         if (!tapActive) return;
         tapActive = false;
-        if (tapMoved) lastDragEnd = Date.now();
+        if (!cancelled && tapMoved) armClickGuard(420);
+        tapMoved = false;
+      };
+
+      mainViewEl.addEventListener("touchend", function () {
+        finishMainTouch(false);
       }, { passive: true });
       mainViewEl.addEventListener("touchcancel", function () {
-        tapActive = false;
-        tapMoved = false;
+        finishMainTouch(true);
       }, { passive: true });
-      document.addEventListener("click", function (e) {
-        if (lastDragEnd && Date.now() - lastDragEnd < 650 && mainViewEl.contains(e.target)) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      }, true);
     }
 
     // Touch dragging for the EQ rails: app.js only binds mouse events, which do not track

@@ -154,7 +154,6 @@ AppController::AppController()
     uiViewState_ = settings_.language == "ru" ? "Обзор и миксы" : "Discover & mixes";
 
     bypassProxy_.start();
-    deviceSync_.start();
     bypassProxy_.configure(
         soundcloud::networkModeFromString(settings_.networkMode),
         settings_.customProxy);
@@ -230,7 +229,6 @@ AppController::~AppController() {
     streamCancelFlag_.store(true);
     discord_.clearActivity();
     audio_.stop();
-    deviceSync_.stop();
     bypassProxy_.stop();
     taskCv_.notify_all();
     for (auto& w : workers_) {
@@ -456,9 +454,6 @@ void AppController::progressLoop() {
                 if ((tickCount % (inNow ? 9 : 4)) == 0 || p.state != lastExtState_) {
                     updateExternalIntegrations(p);
                 }
-                if ((++deviceSyncTickCounter_ % 7) == 0) {
-                    emitDeviceSyncState(false);
-                }
                 if (p.state == audio::PlaybackState::Playing && (tickCount % (winVisible ? (inNow ? 120 : 45) : 15)) == 0) {
                     persistPlaybackState();
                 }
@@ -563,87 +558,6 @@ void AppController::emitNetworkStatus(const soundcloud::NetworkStatus& st) {
     });
 }
 
-void AppController::emitDeviceSyncState(bool force) {
-    const auto st = deviceSync_.status();
-    const double pos = std::round(st.positionSec * 10.0) / 10.0;
-    nlohmann::json j = {
-        {"online", st.online},
-        {"device", st.device},
-        {"ip", st.ip},
-        {"port", st.port},
-        {"remotePlaying", st.remotePlaying},
-        {"remoteHasTrack", st.remoteHasTrack},
-        {"state", st.state},
-        {"trackId", st.trackId},
-        {"trackTitle", st.trackTitle},
-        {"trackArtist", st.trackArtist},
-        {"positionSec", pos},
-        {"durationSec", st.durationSec},
-    };
-    std::string sig = j.dump();
-    if (!force && sig == lastDeviceSyncSig_) return;
-    lastDeviceSyncSig_ = std::move(sig);
-    emit("deviceSyncState", j);
-}
-
-void AppController::takeOverFromPhone(const nlohmann::json& state) {
-    const auto& tj = state["track"];
-    core::Track tr;
-    tr.id = tj.value("id", int64_t{0});
-    tr.urn = tj.value("urn", std::string{});
-    if (tr.urn.empty() && tr.id > 0) tr.urn = "soundcloud:tracks:" + std::to_string(tr.id);
-    tr.title = tj.value("title", std::string{});
-    tr.artistName = tj.value("artistName", std::string{});
-    tr.artistId = tj.value("artistId", int64_t{0});
-    tr.artistAvatarUrl = tj.value("artistAvatarUrl", std::string{});
-    tr.genre = tj.value("genre", std::string{});
-    tr.description = tj.value("description", std::string{});
-    tr.tagList = tj.value("tagList", std::string{});
-    tr.createdAt = tj.value("createdAt", std::string{});
-    tr.artworkUrl = tj.value("artworkUrl", std::string{});
-    tr.waveformUrl = tj.value("waveformUrl", std::string{});
-    tr.permalinkUrl = tj.value("permalinkUrl", std::string{});
-    tr.durationMs = tj.value("durationMs", int64_t{0});
-    tr.fullDurationMs = tj.value("fullDurationMs", tr.durationMs);
-    tr.playbackCount = tj.value("playbackCount", int64_t{0});
-    tr.likesCount = tj.value("likesCount", int64_t{0});
-    tr.repostsCount = tj.value("repostsCount", int64_t{0});
-    tr.commentCount = tj.value("commentCount", int64_t{0});
-    tr.policy = tj.value("policy", std::string{});
-    tr.liked = tj.value("liked", false);
-    tr.reposted = tj.value("reposted", false);
-    tr.isSnipped = tj.value("isSnipped", false);
-    if (tr.id <= 0) {
-        if (auto current = queue_.current()) playTrackObject(*current, false);
-        return;
-    }
-    double posSec = state.value("positionMs", 0.0) / 1000.0;
-    // Pause the phone first and read back the frozen position so playback resumes seamlessly.
-    const auto paused = deviceSync_.post("/aswain/pause", "{}");
-    if (paused.ok) {
-        try {
-            const auto after = nlohmann::json::parse(paused.body);
-            if (after.is_object()) posSec = after.value("positionMs", posSec * 1000.0) / 1000.0;
-        } catch (...) {
-        }
-    }
-    posSec = std::max(0.0, posSec);
-    {
-        std::scoped_lock lock(activeTrackMutex_);
-        pendingRestoreTrackId_ = tr.id;
-        pendingRestorePosSec_ = posSec;
-        activeTrack_ = tr;
-        activeContext_ = PlaybackContext{};
-    }
-    consecutiveTrackErrors_.store(0, std::memory_order_relaxed);
-    const bool ru = settings().language == "ru";
-    emitToast("info", ru ? "Продолжаем на ПК" : "Continuing on PC");
-    playTrackObject(tr, false);
-    emitQueueState();
-    postTask([this]() { maybeRefillWaveQueue(); });
-    emitDeviceSyncState(true);
-}
-
 void AppController::emit(std::string_view eventName, const nlohmann::json& payload) {
     EmitEnvelopeFn fn;
     {
@@ -700,20 +614,6 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         if (fn) fn(checkUrl);
     } else if (action == "checkNetwork") {
         postTask([this]() { (void)bypassProxy_.runConnectivityCheck(); });
-    } else if (action == "deviceSyncRefresh") {
-        emitDeviceSyncState(true);
-    } else if (action == "takeOverFromPhone") {
-        postTask([this]() {
-            if (shuttingDown_.load()) return;
-            const auto j = deviceSync_.fetchStateJson();
-            if (j.is_object() && j.value("playing", false) && j.contains("track") &&
-                j["track"].is_object() && j["track"].value("id", int64_t{0}) > 0) {
-                takeOverFromPhone(j);
-            } else {
-                emitToast("info", settings().language == "ru" ? "Телефон сейчас не играет" : "Phone is not playing");
-                emitDeviceSyncState(true);
-            }
-        });
     } else if (action == "reportUiContext") {
         handleReportUiContext(payload);
     } else if (action == "signInWithToken") {
@@ -987,14 +887,6 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         } else {
             postTask([this]() {
                 if (shuttingDown_.load()) return;
-                // Spotify-Connect-like handoff: if the phone is playing, take the same track and
-                // position over on the PC and stop the phone instead of resuming something else.
-                const auto j = deviceSync_.fetchStateJson();
-                if (j.is_object() && j.value("playing", false) && j.contains("track") &&
-                    j["track"].is_object() && j["track"].value("id", int64_t{0}) > 0) {
-                    takeOverFromPhone(j);
-                    return;
-                }
                 if (audio_.progress().state == audio::PlaybackState::Paused) {
                     audio_.resume();
                 } else {
@@ -3612,15 +3504,6 @@ void AppController::playCurrentInQueue() {
 
 void AppController::playTrackObject(const core::Track& track, bool preferCrossfade) {
     const uint64_t gen = playGeneration_.fetch_add(1) + 1;
-    if (!preferCrossfade) {
-        // Starting local playback supersedes any phone playback so two devices never play together.
-        postTask([this]() {
-            if (shuttingDown_.load()) return;
-            if (deviceSync_.status().remotePlaying) {
-                (void)deviceSync_.post("/aswain/pause", "{}");
-            }
-        });
-    }
     {
         std::scoped_lock transLock(playbackTransitionMutex_);
         if (!preferCrossfade) {
