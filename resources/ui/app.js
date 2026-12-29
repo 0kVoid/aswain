@@ -453,6 +453,15 @@
       browserCheckAction: "Проверить",
       clearCache: "Очистить кэш",
       account: "Аккаунт",
+      updateTitle: "Обновления",
+      updateVersion: "Версия {v}",
+      updateChecking: "Проверяем обновления…",
+      updateUpToDate: "Установлена последняя версия",
+      updateAvailableHint: "Доступна версия {v} (установлена {cur})",
+      updateCheckFailed: "Не удалось проверить обновления",
+      checkUpdatesBtn: "Проверить",
+      downloadBtn: "Скачать",
+      updateToast: "Доступно обновление {v}",
       playPause: "Воспроизведение / пауза",
       next: "Следующий",
       previous: "Предыдущий",
@@ -772,6 +781,15 @@
       browserCheckAction: "Verify",
       clearCache: "Clear cache",
       account: "Account",
+      updateTitle: "Updates",
+      updateVersion: "Version {v}",
+      updateChecking: "Checking for updates…",
+      updateUpToDate: "You are on the latest version",
+      updateAvailableHint: "Version {v} is available (installed {cur})",
+      updateCheckFailed: "Could not check for updates",
+      checkUpdatesBtn: "Check",
+      downloadBtn: "Download",
+      updateToast: "Update {v} is available",
       playPause: "Play / pause",
       next: "Next",
       previous: "Previous",
@@ -1137,6 +1155,9 @@
     },
     spectrumBars: new Array(64).fill(0),
     spectrumTarget: new Array(64).fill(0),
+    appVersion: "",
+    updateInfo: { status: "idle", currentVersion: "", latestVersion: "", url: "" },
+    updateSeenVersion: "",
     spectrumPeaks: new Array(64).fill(0),
     spectrumCount: 24,
     spectrumRafId: 0,
@@ -2172,7 +2193,9 @@
 
     const nowChain = document.getElementById("nowSpectrumChainBtn");
     if (nowChain) {
-      nowChain.textContent = summary;
+      const chainTitle = summary ? `${t("dspTitle")} · ${summary}` : t("dspTitle");
+      nowChain.title = chainTitle;
+      nowChain.setAttribute("aria-label", chainTitle);
       nowChain.classList.toggle("active", modified);
     }
     const settingsDspBtn = document.getElementById("btnOpenDspFromSettings");
@@ -4867,6 +4890,16 @@
             </div>
             <div class="field-row">
               <div class="field-copy">
+                <div class="field-label">${escapeHtml(t("updateTitle"))}</div>
+                <div class="field-hint" id="updateStatusHint">${escapeHtml(updateStatusText())}</div>
+              </div>
+              <div class="field-control">
+                ${state.updateInfo.status === "available" ? `<button class="btn-secondary btn-compact" id="btnUpdateDownload" type="button">${escapeHtml(t("downloadBtn"))}</button>` : ""}
+                <button class="btn-secondary btn-compact" id="btnCheckUpdate" type="button" ${state.updateInfo.status === "checking" ? "disabled" : ""}>${escapeHtml(t("checkUpdatesBtn"))}</button>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field-copy">
                 <div class="field-label">${escapeHtml(t("dislikedSetting"))}</div>
                 <div class="field-hint">${escapeHtml(t("dislikedCountHint"))} ${state.dislikedCount || 0}</div>
               </div>
@@ -5032,6 +5065,20 @@
       const cpInp = document.getElementById("inpCustomProxy");
       if (cpInp) cpInp.addEventListener("change", (e) => send("updateSettings", { customProxy: e.target.value.trim() }));
       document.getElementById("btnCheckNetwork").addEventListener("click", () => send("checkNetwork"));
+      const btnCheckUpdate = document.getElementById("btnCheckUpdate");
+      if (btnCheckUpdate) {
+        btnCheckUpdate.addEventListener("click", () => {
+          state.updateInfo = { ...state.updateInfo, status: "checking" };
+          const hint = document.getElementById("updateStatusHint");
+          if (hint) hint.textContent = t("updateChecking");
+          btnCheckUpdate.disabled = true;
+          send("checkUpdate");
+        });
+      }
+      const btnUpdateDownload = document.getElementById("btnUpdateDownload");
+      if (btnUpdateDownload) {
+        btnUpdateDownload.addEventListener("click", () => send("openBrowserCheck", { url: state.updateInfo.url || "https://github.com/0kVoid/aswain/releases/tag/aswain" }));
+      }
       document.getElementById("btnBrowserCheck").addEventListener("click", () => send("openBrowserCheck", { url: "https://soundcloud.com/discover" }));
       document.getElementById("btnClearCache").addEventListener("click", () => send("clearCache"));
       const clrDisliked = document.getElementById("btnClearDisliked");
@@ -6101,10 +6148,10 @@
       const sub = sq.artist || sq.track
         ? `<span class="lyrics-sub">${escapeHtml(t("lyricsSearched"))}: ${escapeHtml(sq.artist || "")} — ${escapeHtml(sq.track || "")}</span>`
         : "";
-      return `<div class="lyrics-status">${escapeHtml(t("lyricsNotFound"))}${sub}</div>`;
+      return `<div class="lyrics-status">${escapeHtml(t("lyricsNotFound"))}${sub}<button class="lyrics-ctl" id="btnLyricsRetry" type="button">${escapeHtml(t("lyricsRetry"))}</button></div>`;
     }
     if (st === "error") {
-      return `<div class="lyrics-status is-error">${escapeHtml(t("lyricsError"))}</div>`;
+      return `<div class="lyrics-status is-error">${escapeHtml(t("lyricsError"))}<button class="lyrics-ctl" id="btnLyricsRetry" type="button">${escapeHtml(t("lyricsRetry"))}</button></div>`;
     }
     return `<div class="lyrics-status">${escapeHtml(t("lyricsLoading"))}</div>`;
   }
@@ -6114,29 +6161,17 @@
     const st = ly.state || "idle";
     if (st === "idle") return "";
     const synced = st === "synced";
-    const canRetry = st === "none" || st === "error";
     const offset = Number(ly.offset || 0);
-    const credit = ly.match && (ly.match.artist || ly.match.track)
-      ? `<span class="lyrics-credit">${escapeHtml(ly.match.artist || "")}${ly.match.artist && ly.match.track ? " — " : ""}${escapeHtml(ly.match.track || "")} · ${escapeHtml(t("lyricsSource"))}</span>`
-      : "";
     const offsetTxt = `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
     return `<section class="now-lyrics-panel" id="nowLyricsPanel">
-      <div class="section-head lyrics-head">
-        <div class="section-head-left">
-          <h2 class="section-title">${escapeHtml(t("lyricsTitle"))}</h2>
-          ${credit}
-        </div>
-        <div class="lyrics-controls">
-          ${synced ? `
-            <button class="lyrics-ctl" id="btnLyricsMinus" type="button">−0.5s</button>
-            <span class="lyrics-offset" id="lyricsOffsetLabel">${offsetTxt}</span>
-            <button class="lyrics-ctl" id="btnLyricsPlus" type="button">+0.5s</button>
-            <button class="lyrics-ctl lyrics-follow${state.lyricsFollow ? " active" : ""}" id="btnLyricsFollow" type="button">${escapeHtml(t("lyricsFollow"))}</button>
-          ` : ""}
-          ${canRetry ? `<button class="lyrics-ctl" id="btnLyricsRetry" type="button">${escapeHtml(t("lyricsRetry"))}</button>` : ""}
-        </div>
-      </div>
       <div class="lyrics-body" id="nowLyricsBody">${renderLyricsBodyHtml(ly)}</div>
+      ${synced ? `
+      <div class="lyrics-tools">
+        <button class="lyrics-ctl" id="btnLyricsMinus" type="button" title="-0.5s">−0.5s</button>
+        <span class="lyrics-offset" id="lyricsOffsetLabel">${offsetTxt}</span>
+        <button class="lyrics-ctl" id="btnLyricsPlus" type="button" title="+0.5s">+0.5s</button>
+        <button class="lyrics-ctl lyrics-follow${state.lyricsFollow ? " active" : ""}" id="btnLyricsFollow" type="button">${escapeHtml(t("lyricsFollow"))}</button>
+      </div>` : ""}
     </section>`;
   }
 
@@ -6243,7 +6278,21 @@
   }
 
   let toastTimer = null;
-  function showToast(level, message, actionUrl = "") {
+  function updateStatusText() {
+    const info = state.updateInfo || {};
+    const ver = state.appVersion ? `v${String(state.appVersion).replace(/^v/i, "")}` : "";
+    if (info.status === "checking") return t("updateChecking");
+    if (info.status === "available") {
+      return t("updateAvailableHint")
+        .replace("{v}", `v${info.latestVersion || ""}`)
+        .replace("{cur}", `v${info.currentVersion || state.appVersion || ""}`);
+    }
+    if (info.status === "current") return `${t("updateUpToDate")}${ver ? ` (${ver})` : ""}`;
+    if (info.status === "error") return t("updateCheckFailed");
+    return ver ? t("updateVersion").replace("{v}", ver) : "";
+  }
+
+  function showToast(level, message, actionUrl = "", actionLabel = "") {
     if (!message) return;
     const stack = document.getElementById("toastStack");
     stack.innerHTML = "";
@@ -6256,7 +6305,7 @@
       const btn = document.createElement("button");
       btn.className = "toast-action-btn";
       btn.type = "button";
-      btn.textContent = t("browserCheckAction");
+      btn.textContent = actionLabel || t("browserCheckAction");
       btn.addEventListener("click", () => {
         stack.innerHTML = "";
         send("openBrowserCheck", { url: actionUrl });
@@ -6300,6 +6349,7 @@
       switch (msg.event) {
         case "bootstrap":
           state.user = p.user || null;
+          state.appVersion = p.appVersion || state.appVersion || "";
           state.djMixEnabled = Boolean(p.djMixEnabled);
           state.settings = { ...state.settings, ...(p.settings || {}) };
           state.lang = state.settings.language || "ru";
@@ -7053,6 +7103,35 @@
           if (Array.isArray(p.bars) && p.bars.length > 0) {
             state.spectrumTarget = p.bars;
             if (state.view === "now") scheduleSpectrumDraw();
+          }
+          break;
+
+        case "updateCheckResult": {
+          const info = {
+            status: p.status || "error",
+            currentVersion: p.currentVersion || state.appVersion || "",
+            latestVersion: p.latestVersion || "",
+            url: p.url || "https://github.com/0kVoid/aswain/releases/tag/aswain",
+          };
+          state.updateInfo = info;
+          if (info.currentVersion) state.appVersion = info.currentVersion;
+          if (state.view === "settings") renderMain();
+          if (p.manual) {
+            if (info.status === "error") showToast("error", t("updateCheckFailed"));
+            else if (info.status === "current") showToast("info", t("updateUpToDate"));
+          }
+          break;
+        }
+
+        case "updateAvailable":
+          if (p.version && state.updateSeenVersion !== String(p.version)) {
+            state.updateSeenVersion = String(p.version);
+            showToast(
+              "info",
+              t("updateToast").replace("{v}", `v${String(p.version)}`),
+              p.url || "https://github.com/0kVoid/aswain/releases/tag/aswain",
+              t("downloadBtn")
+            );
           }
           break;
 

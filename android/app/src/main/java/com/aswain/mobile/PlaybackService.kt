@@ -559,6 +559,16 @@ class PlaybackService : MediaSessionService() {
         setPlayback(speed, true)
     }
 
+    private val spectrumOut = FloatArray(MobileDspProcessor.SPECTRUM_BINS)
+
+    /** Computes the current 64-band spectrum of the active player. Call from the main thread. */
+    fun spectrumBars(): FloatArray? {
+        if (!::player.isInitialized) return null
+        val proc = playerProcessors[player] ?: return null
+        proc.computeSpectrum(spectrumOut)
+        return spectrumOut
+    }
+
     val isPlaying: Boolean get() = hasMedia && player.isPlaying
     val playbackState: Int get() = player.playbackState
     val positionMs: Long get() = if (hasMedia) maxOf(0L, player.currentPosition) else 0L

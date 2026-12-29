@@ -917,9 +917,17 @@ body.aswain-mobile .now-lyrics-panel {
   padding: 14px;
 }
 
-body.aswain-mobile .lyrics-head {
-  flex-wrap: wrap;
-  align-items: flex-start;
+body.aswain-mobile .now-lyrics-panel {
+  padding: 12px;
+}
+
+body.aswain-mobile .lyrics-tools {
+  opacity: 0.85;
+}
+
+body.aswain-mobile .lyrics-ctl {
+  height: 30px;
+  padding: 0 10px;
 }
 
 body.aswain-mobile .lyrics-lines {

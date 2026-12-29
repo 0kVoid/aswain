@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Aswain VERSION 0.1.0 LANGUAGES C CXX)
+project(Aswain VERSION 0.0.8 LANGUAGES C CXX)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -138,6 +138,8 @@ add_executable(Aswain WIN32
     resources/app.rc
     resources/app.manifest
 )
+
+target_compile_definitions(Aswain PRIVATE ASWAIN_VERSION="${PROJECT_VERSION}")
 
 target_include_directories(Aswain PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

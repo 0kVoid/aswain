@@ -12,6 +12,11 @@
 #include <cmath>
 #include <exception>
 #include <filesystem>
+#include <vector>
+
+#ifndef ASWAIN_VERSION
+#define ASWAIN_VERSION "0.0.8"
+#endif
 
 namespace our::ui {
 
@@ -125,6 +130,57 @@ nlohmann::json customMixToUiJson(const soundcloud::CustomMixEntry& entry) {
         {"seeds", std::move(seedsArr)},
         {"tracks", std::move(tracksArr)},
     };
+}
+
+std::string normalizeAppVersion(std::string_view raw) {
+    size_t i = 0;
+    while (i < raw.size() && !std::isdigit(static_cast<unsigned char>(raw[i]))) {
+        ++i;
+    }
+    std::string out;
+    while (i < raw.size() && (std::isdigit(static_cast<unsigned char>(raw[i])) || raw[i] == '.')) {
+        out.push_back(raw[i++]);
+    }
+    while (!out.empty() && out.back() == '.') {
+        out.pop_back();
+    }
+    return out;
+}
+
+int compareAppVersions(std::string_view a, std::string_view b) {
+    auto parse = [](std::string_view s) {
+        std::vector<int> parts;
+        size_t i = 0;
+        while (i <= s.size()) {
+            size_t dot = s.find('.', i);
+            if (dot == std::string_view::npos) {
+                dot = s.size();
+            }
+            int v = 0;
+            for (size_t k = i; k < dot; ++k) {
+                if (std::isdigit(static_cast<unsigned char>(s[k]))) {
+                    v = v * 10 + (s[k] - '0');
+                }
+            }
+            parts.push_back(v);
+            if (dot >= s.size()) {
+                break;
+            }
+            i = dot + 1;
+        }
+        return parts;
+    };
+    const auto pa = parse(a);
+    const auto pb = parse(b);
+    const size_t n = std::max(pa.size(), pb.size());
+    for (size_t i = 0; i < n; ++i) {
+        const int x = i < pa.size() ? pa[i] : 0;
+        const int y = i < pb.size() ? pb[i] : 0;
+        if (x != y) {
+            return x > y ? 1 : -1;
+        }
+    }
+    return 0;
 }
 
 }  // namespace
@@ -632,6 +688,8 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         if (fn) fn(checkUrl);
     } else if (action == "checkNetwork") {
         postTask([this]() { (void)bypassProxy_.runConnectivityCheck(); });
+    } else if (action == "checkUpdate") {
+        postTask([this]() { checkForUpdates(true); });
     } else if (action == "reportUiContext") {
         handleReportUiContext(payload);
     } else if (action == "signInWithToken") {
@@ -1393,7 +1451,7 @@ void AppController::handleSetLyricsFollow(bool follow) {
 }
 
 void AppController::fetchLyrics(LyricsRequest req, std::string key, uint64_t ticket) {
-    const std::string userAgent = "aswain/0.0.4 (https://github.com/0kVoid/aswain)";
+    const std::string userAgent = "aswain/" + normalizeAppVersion(ASWAIN_VERSION) + " (https://github.com/0kVoid/aswain)";
     nlohmann::json base;
     try {
         soundcloud::HttpClient http;
@@ -1607,6 +1665,57 @@ void AppController::onMiniModeChanged(bool miniMode) {
     emit("miniModeUpdated", {{"miniMode", miniMode}});
 }
 
+void AppController::checkForUpdates(bool manual) {
+    const std::string current = normalizeAppVersion(ASWAIN_VERSION);
+    std::string latest;
+    std::string url = "https://github.com/0kVoid/aswain/releases/tag/aswain";
+    std::string err;
+    try {
+        soundcloud::HttpClient http;
+        const auto res = http.get(
+            "https://api.github.com/repos/0kVoid/aswain/releases/tags/aswain",
+            {
+                {"User-Agent", "aswain/" + current + " (https://github.com/0kVoid/aswain)"},
+                {"Accept", "application/vnd.github+json"},
+            });
+        if (!res.error.empty()) {
+            err = res.error;
+        } else if (res.statusCode < 200 || res.statusCode >= 300) {
+            err = "HTTP " + std::to_string(res.statusCode);
+        } else {
+            const auto body = nlohmann::json::parse(res.body, nullptr, false);
+            if (body.is_discarded() || !body.is_object()) {
+                err = "bad response";
+            } else {
+                latest = normalizeAppVersion(body.value("name", std::string{}));
+                const std::string html = body.value("html_url", std::string{});
+                if (!html.empty()) {
+                    url = html;
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        err = e.what();
+    } catch (...) {
+        err = "network error";
+    }
+    if (shuttingDown_.load()) {
+        return;
+    }
+    const bool available = err.empty() && !latest.empty() && compareAppVersions(latest, current) > 0;
+    emit("updateCheckResult", {
+        {"status", !err.empty() ? "error" : (available ? "available" : "current")},
+        {"currentVersion", current},
+        {"latestVersion", latest},
+        {"url", url},
+        {"error", err},
+        {"manual", manual},
+    });
+    if (available) {
+        emit("updateAvailable", {{"version", latest}, {"url", url}});
+    }
+}
+
 void AppController::handleBootstrap() {
     restoreSavedAccountIdentity();
     if (queue_.snapshot().tracks.empty()) {
@@ -1648,6 +1757,7 @@ void AppController::handleBootstrap() {
     }
     emit("bootstrap", {
         {"user", std::move(currentUserJson)},
+        {"appVersion", normalizeAppVersion(ASWAIN_VERSION)},
         {"settings", {
             {"volume", s.volume},
             {"muted", s.muted},
@@ -1701,6 +1811,9 @@ void AppController::handleBootstrap() {
     emitTasteProfileState(scClient_.currentTasteProfile());
     postTask([this]() { ensureBackgroundTasteSyncScheduled(); });
     postTask([this]() { (void)bypassProxy_.runConnectivityCheck(); });
+    if (!updateCheckStarted_.exchange(true)) {
+        postTask([this]() { checkForUpdates(false); });
+    }
     handleDiscover(false);
 
     bootstrapDone_.store(true);

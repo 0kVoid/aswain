@@ -8,6 +8,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -93,6 +95,16 @@ class MobileDspProcessor : BaseAudioProcessor() {
     private var normEnvSq = 0.04f
     private var smoothedNormGain = 1f
 
+    // Spectrum capture (mirrors the desktop AudioDsp constants and Goertzel analysis).
+    private val spectrumRing = FloatArray(SPECTRUM_WINDOW_SIZE)
+    @Volatile private var spectrumWritePos: Long = 0L
+    private val spectrumHann = FloatArray(SPECTRUM_WINDOW_SIZE)
+    private val spectrumCoeff = DoubleArray(SPECTRUM_BINS)
+    private val spectrumSamples = FloatArray(SPECTRUM_WINDOW_SIZE)
+    private val smoothedSpectrum = FloatArray(SPECTRUM_BINS)
+    private var spectrumTablesRate = 0
+    private var lastSpectrumWritePos: Long = 0L
+
     // ------------------------------------------------------------ AudioProcessor
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
@@ -102,6 +114,7 @@ class MobileDspProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
+        ensureSpectrumTables()
         allocateReverbBuffers()
         appliedVersion = -1
         return inputAudioFormat
@@ -238,6 +251,7 @@ class MobileDspProcessor : BaseAudioProcessor() {
             smoothedGain = 1f
             smoothedWet = 0f
             smoothNormGainReset()
+            capturePcm(inputBuffer, frames, ch, isFloat)
             out.put(inputBuffer)
             out.flip()
             return
@@ -254,6 +268,7 @@ class MobileDspProcessor : BaseAudioProcessor() {
         val combFeedback = 0.78f + 0.165f * reverbRatio
         val combDamp = 0.25f - 0.07f * reverbRatio
         val targetGain = boostScale
+        val visScale = boostScale.coerceIn(0.40f, 2.0f)
 
         var gain = smoothedGain
         var wet = smoothedWet
@@ -262,6 +277,7 @@ class MobileDspProcessor : BaseAudioProcessor() {
         var lpL = wetLpL
         var lpR = wetLpR
         var preIdx = preDelayIdx
+        var writePos = spectrumWritePos
 
         val stereo = ch == 2
         val preLen = preDelayL.size
@@ -389,6 +405,9 @@ class MobileDspProcessor : BaseAudioProcessor() {
             fl *= normGain
             fr *= normGain
 
+            val monoVis = softLimit(0.5f * (fl + fr) * visScale)
+            spectrumRing[(writePos++).toInt() and SPECTRUM_WINDOW_MASK] = monoVis
+
             // --- boost + soft limiter ---
             gain += (targetGain - gain) * smoothCoeff
             fl = softLimit(fl * gain)
@@ -411,6 +430,7 @@ class MobileDspProcessor : BaseAudioProcessor() {
         while (inputBuffer.hasRemaining()) out.put(inputBuffer.get())
         out.flip()
 
+        spectrumWritePos = writePos
         smoothedGain = gain
         smoothedWet = wet
         normEnvSq = envSq
@@ -418,6 +438,81 @@ class MobileDspProcessor : BaseAudioProcessor() {
         wetLpL = lpL
         wetLpR = lpR
         preDelayIdx = preIdx
+    }
+
+    private fun capturePcm(inputBuffer: ByteBuffer, frames: Int, ch: Int, isFloat: Boolean) {
+        val savedPos = inputBuffer.position()
+        val stereo = ch == 2
+        var writePos = spectrumWritePos
+        for (f in 0 until frames) {
+            val l: Float
+            val r: Float
+            if (isFloat) {
+                l = inputBuffer.float
+                r = if (stereo) inputBuffer.float else l
+            } else {
+                l = inputBuffer.short / 32768f
+                r = if (stereo) inputBuffer.short / 32768f else l
+            }
+            spectrumRing[(writePos++).toInt() and SPECTRUM_WINDOW_MASK] = 0.5f * (l + r)
+        }
+        spectrumWritePos = writePos
+        inputBuffer.position(savedPos)
+    }
+
+    private fun ensureSpectrumTables() {
+        if (spectrumTablesRate == sampleRate) return
+        for (i in 0 until SPECTRUM_WINDOW_SIZE) {
+            spectrumHann[i] = (0.5 - 0.5 * cos((2.0 * Math.PI * i.toDouble()) / (SPECTRUM_WINDOW_SIZE - 1).toDouble())).toFloat()
+        }
+        val freqRatio = SPECTRUM_MAX_FREQ / SPECTRUM_MIN_FREQ
+        val sr = sampleRate.toDouble()
+        for (b in 0 until SPECTRUM_BINS) {
+            val freq = SPECTRUM_MIN_FREQ * freqRatio.pow(b.toDouble() / (SPECTRUM_BINS - 1).toDouble())
+            spectrumCoeff[b] = 2.0 * cos(2.0 * Math.PI * freq / sr)
+        }
+        spectrumTablesRate = sampleRate
+    }
+
+    /** Computes 64 log-spaced spectrum bars (0..1) from the captured output PCM. Safe to call from the UI thread. */
+    fun computeSpectrum(outBars: FloatArray) {
+        ensureSpectrumTables()
+        val pos = spectrumWritePos
+        if (pos == lastSpectrumWritePos) {
+            for (b in 0 until SPECTRUM_BINS) {
+                var v = smoothedSpectrum[b] * 0.68f
+                if (v < 0.004f) v = 0f
+                smoothedSpectrum[b] = v
+                if (b < outBars.size) outBars[b] = v
+            }
+            return
+        }
+        lastSpectrumWritePos = pos
+        val start = pos - SPECTRUM_WINDOW_SIZE
+        for (i in 0 until SPECTRUM_WINDOW_SIZE) {
+            val raw = spectrumRing[((start + i).toInt()) and SPECTRUM_WINDOW_MASK]
+            spectrumSamples[i] = raw * spectrumHann[i]
+        }
+        for (b in 0 until SPECTRUM_BINS) {
+            val coeff = spectrumCoeff[b]
+            var s1 = 0.0
+            var s2 = 0.0
+            for (n in 0 until SPECTRUM_WINDOW_SIZE) {
+                val s0 = spectrumSamples[n].toDouble() + coeff * s1 - s2
+                s2 = s1
+                s1 = s0
+            }
+            val power = max(0.0, s1 * s1 + s2 * s2 - coeff * s1 * s2)
+            val mag = sqrt(power) / (SPECTRUM_WINDOW_SIZE * 0.25)
+            val db = 20.0 * log10(mag + 1e-6)
+            val norm = ((db + 54.0) / 50.0).coerceIn(0.0, 1.0)
+            val target = norm.pow(0.90).toFloat()
+            val cur = smoothedSpectrum[b]
+            val rate = if (target > cur) 0.68f else 0.36f
+            val next = cur + rate * (target - cur)
+            smoothedSpectrum[b] = next
+            if (b < outBars.size) outBars[b] = next
+        }
     }
 
     private fun smoothNormGainReset() {
@@ -439,6 +534,12 @@ class MobileDspProcessor : BaseAudioProcessor() {
         private const val BANDS = 10
         private const val REFERENCE_SAMPLE_RATE = 44100f
         private const val EQ_Q = 1.414
+
+        const val SPECTRUM_BINS = 64
+        const val SPECTRUM_WINDOW_SIZE = 1024
+        private const val SPECTRUM_WINDOW_MASK = SPECTRUM_WINDOW_SIZE - 1
+        private const val SPECTRUM_MIN_FREQ = 20.0
+        private const val SPECTRUM_MAX_FREQ = 15500.0
         private val BAND_FREQS = doubleArrayOf(31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
 
         private const val NUM_COMBS = 8

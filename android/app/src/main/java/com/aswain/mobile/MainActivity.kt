@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity(), AppHost {
     private lateinit var assetLoader: WebViewAssetLoader
     private val backend: AppBackend by lazy { (application as AswainApp).backend }
     private var serviceBound = false
+    @Volatile private var uiResumed = false
 
     private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val token = result.data?.getStringExtra(AuthActivity.EXTRA_TOKEN) ?: ""
@@ -200,6 +201,16 @@ class MainActivity : AppCompatActivity(), AppHost {
         requestNotificationPermissionIfNeeded()
     }
 
+    override fun onResume() {
+        super.onResume()
+        uiResumed = true
+    }
+
+    override fun onPause() {
+        uiResumed = false
+        super.onPause()
+    }
+
     override fun onStart() {
         super.onStart()
         if (!serviceBound) {
@@ -352,4 +363,12 @@ class MainActivity : AppCompatActivity(), AppHost {
             webView.clearHistory()
         }
     }
+
+    override fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    override fun isUiVisible(): Boolean = uiResumed
 }

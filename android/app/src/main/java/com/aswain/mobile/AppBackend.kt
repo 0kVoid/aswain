@@ -24,6 +24,8 @@ interface AppHost {
     fun copyToClipboard(text: String)
     fun clearWebCache()
     fun readAuthCookies(): Pair<String, String> = Pair("", "")
+    fun appVersionName(): String = ""
+    fun isUiVisible(): Boolean = true
 }
 
 data class AppSettings(
@@ -285,6 +287,12 @@ class AppBackend(private val prefs: Prefs) {
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
         .build()
+    private val updateHttp = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+    @Volatile private var updateCheckStarted = false
 
     init {
         api.onTokensRefreshed = { oldToken, newToken, newRefresh ->
@@ -339,6 +347,38 @@ class AppBackend(private val prefs: Prefs) {
         prefs.settingsJson = settings.toJson().toString()
     }
 
+    @Volatile private var uiView: String = "discover"
+    private var spectrumRunning = false
+    private var spectrumWasNonZero = false
+    private val spectrumRunnable = object : Runnable {
+        override fun run() {
+            if (!spectrumRunning) return
+            val svc = service
+            val uiVisible = host?.isUiVisible() ?: true
+            if (svc != null && uiView == "now" && uiVisible) {
+                val playingHint = lastState == "playing" || lastState == "buffering"
+                if (playingHint || spectrumWasNonZero) {
+                    val bars = svc.spectrumBars()
+                    if (bars != null) {
+                        var any = false
+                        val arr = JSONArray()
+                        for (v in bars) {
+                            if (v > 0.002f) any = true
+                            arr.put(v.toDouble())
+                        }
+                        if (any || spectrumWasNonZero) {
+                            spectrumWasNonZero = any
+                            emit("spectrumUpdated", JSONObject().put("bars", arr))
+                        }
+                    } else {
+                        spectrumWasNonZero = false
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, 33L)
+        }
+    }
+
     fun attachService(svc: PlaybackService?) {
         service = svc
         if (svc != null) {
@@ -346,12 +386,20 @@ class AppBackend(private val prefs: Prefs) {
             val s = settings
             svc.setVolume(if (s.muted) 0f else s.volume)
             svc.applyDsp(s)
+            if (!spectrumRunning) {
+                spectrumRunning = true
+                spectrumWasNonZero = false
+                mainHandler.postDelayed(spectrumRunnable, 33L)
+            }
         }
     }
 
     fun detachService() {
         service?.listener = null
         service = null
+        spectrumRunning = false
+        spectrumWasNonZero = false
+        mainHandler.removeCallbacks(spectrumRunnable)
     }
 
     // ---------------------------------------------------------- Playback service
@@ -833,6 +881,7 @@ class AppBackend(private val prefs: Prefs) {
             "bootstrap",
             JSONObject()
                 .put("user", currentUser?.toJson() ?: JSONObject.NULL)
+                .put("appVersion", appVersion())
                 .put("settings", s.toJson())
                 .put("audioDevices", JSONArray())
                 .put("cacheBytes", 0L)
@@ -845,6 +894,14 @@ class AppBackend(private val prefs: Prefs) {
         emitTasteProfile(savedTasteJson())
         emitCustomMixesState()
         emitAccountsState()
+
+        if (!updateCheckStarted) {
+            updateCheckStarted = true
+            scope.launch {
+                delay(4000)
+                checkForUpdates(false)
+            }
+        }
 
         scope.launch {
             api.ensureClientId(false)
@@ -2126,6 +2183,70 @@ class AppBackend(private val prefs: Prefs) {
         }
     }
 
+    private fun appVersion(): String {
+        val v = host?.appVersionName() ?: ""
+        return v.ifEmpty { FALLBACK_VERSION }
+    }
+
+    private fun normalizeVersion(raw: String): String {
+        val m = Regex("""[vV]?\s*(\d+(?:\.\d+)*)""").find(raw.trim()) ?: return ""
+        return m.groupValues[1]
+    }
+
+    private fun compareVersions(a: String, b: String): Int {
+        val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = b.split(".").map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { 0 }
+            val y = pb.getOrElse(i) { 0 }
+            if (x != y) return if (x > y) 1 else -1
+        }
+        return 0
+    }
+
+    private fun checkForUpdates(manual: Boolean) {
+        scope.launch {
+            val current = normalizeVersion(appVersion()).ifEmpty { FALLBACK_VERSION }
+            var latest = ""
+            var url = RELEASE_PAGE_URL
+            var error = ""
+            try {
+                val req = Request.Builder()
+                    .url("https://api.github.com/repos/0kVoid/aswain/releases/tags/aswain")
+                    .header("User-Agent", "aswain/$current (https://github.com/0kVoid/aswain)")
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                updateHttp.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string() ?: ""
+                    if (!resp.isSuccessful) {
+                        error = "HTTP ${resp.code}"
+                    } else {
+                        val obj = JSONObject(body)
+                        latest = normalizeVersion(obj.str("name"))
+                        val html = obj.str("html_url")
+                        if (html.isNotEmpty()) url = html
+                    }
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "network error"
+            }
+            val available = error.isEmpty() && latest.isNotEmpty() && compareVersions(latest, current) > 0
+            emit(
+                "updateCheckResult",
+                JSONObject()
+                    .put("status", if (error.isNotEmpty()) "error" else if (available) "available" else "current")
+                    .put("currentVersion", current)
+                    .put("latestVersion", latest)
+                    .put("url", url)
+                    .put("error", error)
+                    .put("manual", manual)
+            )
+            if (available) {
+                emit("updateAvailable", JSONObject().put("version", latest).put("url", url))
+            }
+        }
+    }
+
     private fun emitCustomMixesState() {
         // Custom mixes are a desktop-only feature; keep the mobile Mix Lab view empty but responsive.
         emit(
@@ -2286,8 +2407,9 @@ class AppBackend(private val prefs: Prefs) {
             "setLyricsFollow" -> { /* follow toggle is a UI preference */ }
 
             "updateSettings" -> handleUpdateSettings(payload)
-            "reportUiContext" -> { /* no RPC in the Android build */ }
+            "reportUiContext" -> uiView = payload.str("view").ifEmpty { "discover" }
             "checkNetwork" -> checkNetworkNow()
+            "checkUpdate" -> checkForUpdates(true)
             "clearCache" -> {
                 host?.clearWebCache()
                 emit("cacheStats", JSONObject().put("bytes", 0L))
@@ -2627,5 +2749,10 @@ class AppBackend(private val prefs: Prefs) {
         emitQueueState()
         persistQueueState()
         toast("info", tr("Добавлено следующим в очередь", "Added to play next"))
+    }
+
+    companion object {
+        private const val FALLBACK_VERSION = "0.0.8"
+        private const val RELEASE_PAGE_URL = "https://github.com/0kVoid/aswain/releases/tag/aswain"
     }
 }
