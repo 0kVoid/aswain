@@ -29,7 +29,7 @@ object Lyrics {
     private val stampRe = Regex("^\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
     private val offsetRe = Regex("^\\s*\\[offset:\\s*([+-]?\\d+)\\s*]\\s*$", RegexOption.IGNORE_CASE)
     private val anyTagRe = Regex("\\[[^]]*]")
-    private val bracketRe = Regex("[([{][^)\\]}]*[)\\]}]+")
+    private val bracketRe = Regex("[(\\[{][^)\\]}]*[)\\]}]+")
     private val packagingRe = Regex(
         "\\b(official|video|audio|lyrics?|visuali[sz]er|music video|hd|hq|4k|free\\s*(download|dl)|out now|premiere|explicit|clean|prod\\.?|produced by|remaster(ed)?|full song|extended)\\b",
         RegexOption.IGNORE_CASE,
