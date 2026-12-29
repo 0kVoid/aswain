@@ -202,12 +202,21 @@ class AuthActivity : AppCompatActivity() {
 
     override fun onPause() {
         pollHandler.removeCallbacks(poller)
+        flushCookies()
         super.onPause()
+    }
+
+    private fun flushCookies() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onDestroy() {
         finished = true
         pollHandler.removeCallbacks(poller)
+        flushCookies()
         for (popup in popups) {
             popup.stopLoading()
             popup.destroy()
@@ -301,6 +310,8 @@ class AuthActivity : AppCompatActivity() {
         finished = true
         pollHandler.removeCallbacks(poller)
         val refresh = refreshTokenFromCookies()
+        // Persist Google + SoundCloud cookies to disk before the login WebView goes away.
+        flushCookies()
         setResult(
             RESULT_OK,
             Intent()
@@ -314,6 +325,7 @@ class AuthActivity : AppCompatActivity() {
         if (finished) return
         finished = true
         pollHandler.removeCallbacks(poller)
+        flushCookies()
         setResult(RESULT_CANCELED)
         finish()
     }

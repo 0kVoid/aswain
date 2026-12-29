@@ -251,9 +251,42 @@ class MainActivity : AppCompatActivity(), AppHost {
     }
 
     override fun clearWebViewData() {
+        // Only drop SoundCloud cookies. removeAllCookies() also wiped Google's session cookies,
+        // forcing the user to sign in / register again on every SoundCloud re-login.
         try {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
+            val cm = CookieManager.getInstance()
+            val hosts = listOf(
+                "https://soundcloud.com",
+                "https://www.soundcloud.com",
+                "https://m.soundcloud.com",
+                "https://secure.soundcloud.com",
+                "https://api-v2.soundcloud.com",
+                "https://api.soundcloud.com"
+            )
+            val names = linkedSetOf("oauth_token", "oauth_refresh_token")
+            for (host in hosts) {
+                val cookie = try {
+                    cm.getCookie(host)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                for (part in cookie.split(';')) {
+                    val name = part.substringBefore('=', "").trim()
+                    if (name.isNotEmpty()) names.add(name)
+                }
+            }
+            val expired = "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+            for (host in hosts) {
+                for (name in names) {
+                    try {
+                        cm.setCookie(host, "$name=; $expired")
+                        cm.setCookie(host, "$name=; $expired; Domain=.soundcloud.com")
+                        cm.setCookie(host, "$name=; $expired; Domain=soundcloud.com")
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            cm.flush()
         } catch (_: Exception) {
         }
     }
