@@ -20,6 +20,10 @@ class Prefs(context: Context) {
         get() = getString("client_id")
         set(value) = putString("client_id", value)
 
+    var refreshToken: String
+        get() = getString("refresh_token")
+        set(value) = putString("refresh_token", value)
+
     var appVersion: String
         get() = getString("app_version")
         set(value) = putString("app_version", value)

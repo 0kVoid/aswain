@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -65,15 +66,27 @@ struct TrackMixBuildResult {
     std::string error;
 };
 
+enum class RefreshResult {
+    Success,
+    NoRefreshToken,
+    InvalidGrant,
+    TransientError,
+};
+
 class SoundCloudClient {
 public:
     SoundCloudClient(core::DiskCache& cache, SessionStore& sessionStore, RuBypassProxy* bypassProxy = nullptr);
 
-    void setSession(std::string oauthToken, std::string clientId = {});
+    void setSession(std::string oauthToken, std::string clientId = {}, std::string refreshToken = {});
     void clearSession();
     [[nodiscard]] bool hasAuthToken() const;
     [[nodiscard]] std::string oauthToken() const;
     [[nodiscard]] std::string clientId() const;
+    [[nodiscard]] std::string refreshToken() const;
+    [[nodiscard]] bool hasRefreshToken() const;
+    [[nodiscard]] RefreshResult refreshSession(std::string_view failedToken = {});
+    bool adoptRefreshToken(const std::string& oauthToken, const std::string& refreshToken);
+    void setAuthRefreshedCallback(std::function<void(const std::string&, const std::string&)> cb);
 
     [[nodiscard]] bool ensureClientId(bool forceRefresh = false);
 
@@ -258,6 +271,9 @@ private:
     std::string appendClientId(std::string_view url) const;
     std::string buildActionUrl(std::string_view endpointPath);
     std::optional<std::unordered_set<int64_t>> fetchPaginatedIds(std::string_view initialEndpoint);
+    void persistSession();
+    bool ensureFreshToken();
+    bool isRefreshDead();
 
     std::vector<core::Track> hydrateTrackIds(const std::vector<int64_t>& ids);
     void applyLikedFlags(std::vector<core::Track>& tracks) const;
@@ -273,8 +289,14 @@ private:
     mutable std::mutex authMutex_;
     std::string oauthToken_;
     std::string clientId_;
+    std::string refreshToken_;
+    std::string deadRefreshToken_;
+    int64_t tokenExpiresAtSec_ = 0;
     std::string appVersion_;
     std::atomic<int64_t> meUserId_{0};
+    std::mutex refreshMutex_;
+    std::mutex authCbMutex_;
+    std::function<void(const std::string&, const std::string&)> authRefreshedCb_;
 
     mutable std::mutex likesMutex_;
     std::unordered_set<int64_t> likedTrackIds_;

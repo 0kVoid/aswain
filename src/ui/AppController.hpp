@@ -11,7 +11,7 @@
 #include "soundcloud/SessionStore.hpp"
 #include "soundcloud/SoundCloudClient.hpp"
 
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <condition_variable>
@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace our::ui {
@@ -60,6 +61,7 @@ public:
     using WindowCmdFn = std::function<void(std::string_view cmd)>;
     using CopyTextFn = std::function<void(std::string_view text)>;
     using CustomHotkeysFn = std::function<void(const platform::CustomHotkeyBindings& bindings)>;
+    using UpdateAuthCookiesFn = std::function<void(std::string_view token, std::string_view refreshToken)>;
     using BrowserApiFn = std::function<void(
         const std::string& url,
         const std::string& method,
@@ -88,10 +90,12 @@ public:
         BrowserApiFn browserApi = {},
         WindowCmdFn windowCmd = {},
         CopyTextFn copyText = {},
-        CustomHotkeysFn customHotkeys = {});
+        CustomHotkeysFn customHotkeys = {},
+        UpdateAuthCookiesFn updateAuthCookies = {});
 
     void handleWebMessage(std::string_view rawJson);
-    void onAuthSuccess(const std::string& oauthToken, const std::string& clientId);
+    void onAuthSuccess(const std::string& oauthToken, const std::string& clientId, const std::string& refreshToken = {});
+    void onProfileAuthCookies(const std::string& oauthToken, const std::string& refreshToken);
     void onAuthCancelled();
     void onMediaAction(platform::MediaAction action);
     void onNavAction(std::string_view direction);
@@ -108,6 +112,7 @@ public:
     [[nodiscard]] const platform::AppPaths& paths() const noexcept { return paths_; }
     [[nodiscard]] soundcloud::RuBypassProxy& bypassProxy() noexcept { return bypassProxy_; }
     [[nodiscard]] std::string currentOAuthToken() const { return scClient_.oauthToken(); }
+    [[nodiscard]] std::string currentRefreshToken() const { return scClient_.refreshToken(); }
 
 private:
     void postTask(std::function<void()> task);
@@ -200,6 +205,7 @@ private:
     void verifySavedSession();
     void scheduleAuthRetry();
     void syncCurrentAccountToStore(const core::User& user);
+    void handleAuthRefreshed(const std::string& oauthToken, const std::string& refreshToken);
     void handleSwitchAccount(int64_t userId);
     void handleAddAccount();
     void handleRemoveAccount(int64_t userId);
@@ -208,6 +214,20 @@ private:
     void applyTrackOfflineState(int64_t trackId, bool offline);
     void emitToast(std::string_view level, std::string_view message, std::string_view actionUrl = {});
     void emit(std::string_view eventName, const nlohmann::json& payload);
+
+    struct LyricsRequest {
+        int64_t trackId = 0;
+        std::string title;
+        std::string artist;
+        std::string url;
+        double durationSec = 0.0;
+    };
+    void handleLoadLyrics(const nlohmann::json& payload);
+    void handleNudgeLyrics(double seconds);
+    void handleRetryLyrics();
+    void handleSetLyricsFollow(bool follow);
+    void fetchLyrics(LyricsRequest req, std::string key, uint64_t ticket);
+    nlohmann::json composeLyricsPayloadLocked(const LyricsRequest& req, const std::string& key) const;
 
     platform::AppPaths paths_;
     core::SettingsStore settingsStore_;
@@ -250,6 +270,8 @@ private:
     std::atomic<bool> waveRefillBusy_{false};
     std::atomic<bool> tasteSyncBusy_{false};
     std::atomic<bool> authVerifyBusy_{false};
+    std::atomic<bool> profileCookiesChecked_{false};
+    std::atomic<bool> bootstrapDone_{false};
     std::atomic<bool> authRetryPending_{false};
     std::atomic<int64_t> authRetryAtMs_{0};
     std::atomic<int> authRetryAttempt_{0};
@@ -273,10 +295,21 @@ private:
     WindowCmdFn windowCmd_;
     CopyTextFn copyText_;
     CustomHotkeysFn customHotkeys_;
+    UpdateAuthCookiesFn updateAuthCookies_;
     std::mutex cbMutex_;
 
     mutable std::mutex verifyMutex_;
     std::optional<PendingLikeVerification> pendingVerifyLike_;
+
+    mutable std::mutex lyricsMutex_;
+    std::optional<LyricsRequest> lyricsRequest_;
+    std::string lyricsKey_;
+    nlohmann::json lyricsBase_ = nlohmann::json{{"state", "idle"}};
+    std::unordered_map<std::string, nlohmann::json> lyricsCache_;
+    std::deque<std::string> lyricsCacheOrder_;
+    std::unordered_map<std::string, double> lyricsOffsets_;
+    uint64_t lyricsGeneration_ = 0;
+    bool lyricsFollow_ = true;
 
     std::mutex taskMutex_;
     std::condition_variable taskCv_;

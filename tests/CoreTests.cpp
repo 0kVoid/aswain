@@ -6,6 +6,7 @@
 #include "core/JsonModels.hpp"
 #include "core/PlaybackQueue.hpp"
 #include "core/Settings.hpp"
+#include "lyrics/Lyrics.hpp"
 #include "platform/PlatformPaths.hpp"
 #include "soundcloud/HlsParser.hpp"
 #include "soundcloud/RuBypassProxy.hpp"
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1353,6 +1355,66 @@ void testAudioResamplerAndQueue() {
     std::filesystem::remove_all(tempRoot, ec);
 }
 
+void testLyrics() {
+    auto check = [](bool ok, const char* what) {
+        if (!ok) throw std::runtime_error(std::string("lyrics test failed: ") + what);
+    };
+    const auto parsed = lyrics::parseLrc("[ar:Artist]\r\n[offset:500]\n[00:10.50]Hello\n[01:02.05][01:03.005] Again  \n");
+    check(parsed.size() == 3, "line count");
+    check(std::abs(parsed[0].time - 10.0) < 0.001, "offset applied to first line");
+    check(parsed[0].text == "Hello", "first text");
+    check(std::abs(parsed[1].time - 61.55) < 0.001, "multi stamp 1");
+    check(std::abs(parsed[2].time - 62.505) < 0.001, "multi stamp 2");
+    check(parsed[2].text == "Again", "trimmed text");
+
+    const auto plain = lyrics::plainLines("one\n\n\n two \n\n");
+    check(plain.size() == 3 && plain[0] == "one" && plain[1].empty() && plain[2] == "two", "plain lines");
+
+    const auto q = lyrics::lyricsQueries("Artist - Song (Official Video) [Free DL]", "Uploader");
+    check(!q.empty(), "queries not empty");
+    check(q[0].artist == "Artist" && q[0].track == "Song", "artist-title split + packaging");
+    check(q.size() <= 4, "query cap");
+
+    lyrics::LrclibRecord r;
+    r.id = 7;
+    r.artistName = "Artist";
+    r.trackName = "Song";
+    r.duration = 200.0;
+    r.syncedLyrics = "[00:01.00]Hi";
+    const auto within = lyrics::bestMatch({r}, 203.0);
+    check(within.has_value() && within->synced, "synced within 5s");
+    const auto outside = lyrics::bestMatch({r}, 206.0);
+    check(outside.has_value() && !outside->synced, "synced outside 5s downgraded to plain");
+    check(!lyrics::bestMatch({r}, 240.0).has_value(), "outside plain tolerance rejected");
+    lyrics::LrclibRecord plainRec = r;
+    plainRec.syncedLyrics.clear();
+    plainRec.plainLyrics = "words";
+    const auto pm = lyrics::bestMatch({plainRec}, 225.0);
+    check(pm.has_value() && !pm->synced, "plain within 30s");
+
+    const auto state = lyrics::buildState(r, true);
+    check(state.value("state", "") == "synced" && state["lines"].size() == 1, "synced state");
+
+    int calls = 0;
+    std::string lastUrl;
+    auto mockFetch = [&](const std::string& url, int& status, std::string& body) -> bool {
+        ++calls;
+        lastUrl = url;
+        if (url.find("/get?") != std::string::npos) {
+            status = 404;
+            body = "";
+            return true;
+        }
+        status = 200;
+        body = R"([{"id":9,"trackName":"A & B","artistName":"X","duration":199.5,"instrumental":false,"plainLyrics":"","syncedLyrics":"[00:00.50]ok"}])";
+        return true;
+    };
+    const auto found = lyrics::lookUpLyrics("A & B", "X", 200.0, mockFetch);
+    check(found.record.has_value() && found.synced, "lookup fallback to search");
+    check(calls == 2, "one get request then search");
+    check(lastUrl.find("track_name=A%20%26%20B") != std::string::npos, "url encoded query");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1367,6 +1429,12 @@ int main(int argc, char** argv) {
     testCustomMixPersistence();
     testMixDiversityAndTasteProfile();
     testAudioResamplerAndQueue();
+    try {
+        testLyrics();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "testLyrics failed: %s\n", e.what());
+        return 1;
+    }
     std::cout << "All Aswain CoreTests passed.\n";
     if (argc > 1 && std::string(argv[1]) == "--live-smoke") {
         runLiveSmokeTest();

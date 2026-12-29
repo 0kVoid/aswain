@@ -282,11 +282,31 @@ class AuthActivity : AppCompatActivity() {
         if (token.isNotEmpty()) finishWithToken(token)
     }
 
+    private fun refreshTokenFromCookies(): String {
+        for (host in cookieHosts()) {
+            val cookie = try {
+                CookieManager.getInstance().getCookie(host)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val m = Regex("(?:^|;\\s*)oauth_refresh_token=([^;]+)").find(cookie) ?: continue
+            val token = decodeCookieToken(m.groupValues[1])
+            if (token.isNotEmpty()) return token
+        }
+        return ""
+    }
+
     private fun finishWithToken(token: String) {
         if (finished) return
         finished = true
         pollHandler.removeCallbacks(poller)
-        setResult(RESULT_OK, Intent().putExtra(EXTRA_TOKEN, token))
+        val refresh = refreshTokenFromCookies()
+        setResult(
+            RESULT_OK,
+            Intent()
+                .putExtra(EXTRA_TOKEN, token)
+                .putExtra(EXTRA_REFRESH_TOKEN, refresh)
+        )
         finish()
     }
 
@@ -300,6 +320,7 @@ class AuthActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_TOKEN = "oauth_token"
+        const val EXTRA_REFRESH_TOKEN = "oauth_refresh_token"
         const val EXTRA_START_URL = "start_url"
     }
 }

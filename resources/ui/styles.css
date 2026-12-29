@@ -2973,6 +2973,7 @@ html[data-win-hidden="1"] * {
 }
 
 .now-desc-panel,
+.now-lyrics-panel,
 .now-list-section {
   background: var(--bg-surface);
   border: 1px solid var(--hairline);
@@ -3338,6 +3339,220 @@ html[data-win-hidden="1"] * {
   box-shadow: var(--bevel);
 }
 
+.now-lyrics-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lyrics-head {
+  width: 100%;
+  margin-bottom: 0;
+  gap: 12px;
+}
+
+.lyrics-head .section-head-left {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.lyrics-credit {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.lyrics-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lyrics-ctl {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.lyrics-ctl:hover {
+  color: var(--text-primary);
+  border-color: var(--hairline-strong);
+}
+
+.lyrics-ctl.active {
+  color: var(--text-primary);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.lyrics-offset {
+  min-width: 42px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.lyrics-body {
+  min-height: 64px;
+}
+
+.lyrics-lines {
+  position: relative;
+  max-height: 232px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.22);
+  scrollbar-width: thin;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+
+.lyric-line {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.62;
+  transition: color 180ms var(--ease), opacity 180ms var(--ease), background-color 180ms var(--ease), transform 180ms var(--ease);
+}
+
+.lyric-line:hover {
+  opacity: 0.9;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.lyric-line.passed {
+  opacity: 0.42;
+}
+
+.lyric-line.is-gap {
+  font-size: 12px;
+  opacity: 0.35;
+}
+
+.lyric-line.active {
+  color: var(--text-primary);
+  font-weight: 650;
+  opacity: 1;
+  background: var(--accent-soft);
+  transform: translateX(2px);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.lyrics-plain {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.22);
+  scrollbar-width: thin;
+}
+
+.lyrics-plain p {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.lyrics-plain p:last-child {
+  margin-bottom: 0;
+}
+
+.lyrics-plain-gap {
+  height: 8px;
+}
+
+.lyrics-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 14px 4px;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+}
+
+.lyrics-status.is-error {
+  color: #ff8f7a;
+}
+
+.lyrics-sub {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.lyrics-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--hairline-strong);
+  border-top-color: var(--accent);
+  animation: lyricsSpin 0.9s linear infinite;
+}
+
+@keyframes lyricsSpin {
+  to { transform: rotate(360deg); }
+}
+
+.lyrics-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+
+.lyrics-skeleton span {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.04));
+  background-size: 220% 100%;
+  animation: lyricsShimmer 1.4s ease-in-out infinite;
+}
+
+.lyrics-skeleton span:nth-child(1) { width: 72%; }
+.lyrics-skeleton span:nth-child(2) { width: 92%; }
+.lyrics-skeleton span:nth-child(3) { width: 64%; }
+.lyrics-skeleton span:nth-child(4) { width: 82%; }
+
+@keyframes lyricsShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyrics-spinner,
+  .lyrics-skeleton span {
+    animation: none;
+  }
+}
+
 .spectrum-chain-btn {
   height: 28px;
   padding: 0 12px;
@@ -3365,17 +3580,54 @@ html[data-win-hidden="1"] * {
   border-color: var(--accent-border);
 }
 
+.spectrum-chain-icon {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 10, 22, 0.55);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(236, 242, 255, 0.84);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.spectrum-chain-icon:hover {
+  background: rgba(16, 20, 40, 0.74);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #fff;
+}
+
+.spectrum-chain-icon.active {
+  background: rgba(255, 85, 0, 0.22);
+  border-color: rgba(255, 130, 70, 0.55);
+  color: #ffd9c2;
+}
+
 .spectrum-stage {
-  background: var(--bg-deep);
-  border: 1px solid var(--hairline);
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 78% 22%, rgba(96, 56, 255, 0.22), transparent 55%),
+    radial-gradient(circle at 14% 86%, rgba(0, 172, 214, 0.16), transparent 52%),
+    #05060f;
+  border: 1px solid rgba(150, 180, 255, 0.14);
   border-radius: 12px;
-  padding: 16px 16px 12px;
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+  padding: 12px 14px 10px;
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(120, 160, 255, 0.03);
 }
 
 #nowSpectrumCanvas {
   width: 100%;
-  height: 148px;
+  height: 196px;
   display: block;
 }
 
@@ -6855,6 +7107,7 @@ body {
 .recent-col,
 .surface-panel,
 .now-desc-panel,
+.now-lyrics-panel,
 .now-list-section,
 .now-spectrum-panel,
 .wave-banner,
@@ -6877,6 +7130,7 @@ body {
 
 .feature-stack-panel,
 .recent-col,
+.now-lyrics-panel,
 .now-list-section,
 .now-spectrum-panel,
 .wave-banner,
@@ -7332,6 +7586,7 @@ body {
 :root:is([data-surface="graphite"], [data-surface="rose"]) .recent-col,
 :root:is([data-surface="graphite"], [data-surface="rose"]) .surface-panel,
 :root:is([data-surface="graphite"], [data-surface="rose"]) .now-desc-panel,
+:root:is([data-surface="graphite"], [data-surface="rose"]) .now-lyrics-panel,
 :root:is([data-surface="graphite"], [data-surface="rose"]) .now-list-section,
 :root:is([data-surface="graphite"], [data-surface="rose"]) .now-spectrum-panel,
 :root:is([data-surface="graphite"], [data-surface="rose"]) .wave-banner,

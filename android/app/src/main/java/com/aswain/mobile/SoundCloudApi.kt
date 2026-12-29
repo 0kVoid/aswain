@@ -1,5 +1,7 @@
 package com.aswain.mobile
 
+import android.util.Base64
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,6 +13,22 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+
+enum class RefreshResult { SUCCESS, NO_REFRESH_TOKEN, INVALID_GRANT, TRANSIENT_ERROR }
+
+private fun parseJwtPayload(token: String): JSONObject? {
+    val parts = token.split('.')
+    if (parts.size < 2) return null
+    return try {
+        val raw = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        JSONObject(String(raw, Charsets.UTF_8))
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun parseJwtExp(token: String): Long = parseJwtPayload(token)?.optLong("exp", 0L) ?: 0L
+private fun parseJwtClientId(token: String): String = parseJwtPayload(token)?.optString("client_id", "") ?: ""
 
 data class HttpResult(val code: Int = 0, val body: String = "", val error: String = "") {
     val ok: Boolean get() = code in 200..299
@@ -47,6 +65,8 @@ class SoundCloudApi(val prefs: Prefs) {
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val formMedia = "application/x-www-form-urlencoded".toMediaType()
+    private val refreshLock = Any()
     private val userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
@@ -60,8 +80,29 @@ class SoundCloudApi(val prefs: Prefs) {
         private set
 
     @Volatile
+    var refreshToken: String = prefs.refreshToken
+        private set
+
+    /** Bumped only when the session is explicitly replaced or cleared (not on token refresh). */
+    @Volatile
+    var sessionEpoch: Long = 0L
+        private set
+
+    @Volatile
+    private var tokenExpiresAtSec: Long = 0L
+    @Volatile
+    private var deadRefreshToken: String = ""
+
+    /** Invoked after a successful refresh with (oldToken, newToken, newRefreshToken). */
+    var onTokensRefreshed: ((String, String, String) -> Unit)? = null
+
+    @Volatile
     var clientId: String = prefs.clientId
         private set
+
+    init {
+        tokenExpiresAtSec = parseJwtExp(token)
+    }
 
     @Volatile
     var appVersion: String = prefs.appVersion
@@ -76,20 +117,134 @@ class SoundCloudApi(val prefs: Prefs) {
 
     val hasToken: Boolean get() = token.isNotEmpty()
 
-    fun setSession(newToken: String, newClientId: String = "") {
-        token = newToken.trim()
+    fun setSession(newToken: String, newClientId: String = "", newRefreshToken: String = "") {
+        val clean = newToken.trim()
+        val sameToken = clean == token
+        token = clean
         prefs.token = token
         if (newClientId.isNotEmpty()) {
             clientId = newClientId
             prefs.clientId = newClientId
+        } else if (clientId.isEmpty()) {
+            val claimCid = parseJwtClientId(clean)
+            if (claimCid.isNotEmpty()) {
+                clientId = claimCid
+                prefs.clientId = claimCid
+            }
         }
+        if (newRefreshToken.isNotEmpty()) {
+            refreshToken = newRefreshToken
+            prefs.refreshToken = newRefreshToken
+        } else if (!sameToken) {
+            // Switching to another token must not inherit the previous account's refresh token.
+            refreshToken = ""
+            prefs.refreshToken = ""
+        }
+        deadRefreshToken = ""
+        tokenExpiresAtSec = parseJwtExp(token)
+        sessionEpoch++
     }
 
     fun clearSession() {
         token = ""
         prefs.token = ""
+        refreshToken = ""
+        prefs.refreshToken = ""
+        deadRefreshToken = ""
+        tokenExpiresAtSec = 0L
         meUserId = 0
         prefs.meUserId = 0
+        sessionEpoch++
+    }
+
+    fun adoptRefreshToken(oauthToken: String, newRefreshToken: String): Boolean {
+        if (oauthToken.isEmpty() || newRefreshToken.isEmpty()) return false
+        if (oauthToken != token || refreshToken.isNotEmpty()) return false
+        refreshToken = newRefreshToken
+        prefs.refreshToken = newRefreshToken
+        deadRefreshToken = ""
+        return true
+    }
+
+    fun isRefreshDead(): Boolean {
+        val r = refreshToken
+        return r.isEmpty() || (deadRefreshToken.isNotEmpty() && deadRefreshToken == r)
+    }
+
+    fun refreshSession(failedToken: String = ""): RefreshResult {
+        synchronized(refreshLock) {
+            val oldToken = token
+            if (oldToken.isEmpty()) return RefreshResult.NO_REFRESH_TOKEN
+            if (failedToken.isNotEmpty() && oldToken != failedToken) return RefreshResult.SUCCESS
+            val refresh = refreshToken
+            if (refresh.isEmpty()) return RefreshResult.NO_REFRESH_TOKEN
+            if (deadRefreshToken.isNotEmpty() && deadRefreshToken == refresh) return RefreshResult.INVALID_GRANT
+            var cid = parseJwtClientId(oldToken)
+            if (cid.isEmpty()) cid = clientId
+            if (cid.isEmpty()) {
+                if (ensureClientId(false)) cid = clientId
+                if (cid.isEmpty()) cid = parseJwtClientId(oldToken)
+            }
+            if (cid.isEmpty()) return RefreshResult.TRANSIENT_ERROR
+            val body = "grant_type=refresh_token&refresh_token=" + urlEncode(refresh) +
+                "&client_id=" + urlEncode(cid)
+            val headers = linkedMapOf(
+                "Accept" to "application/json",
+                "Origin" to "https://soundcloud.com",
+                "Referer" to "https://soundcloud.com/",
+            )
+            val resp = execute("POST", "https://secure.soundcloud.com/oauth/token", headers, body, formMedia)
+            if (resp.code == 0) return RefreshResult.TRANSIENT_ERROR
+            if (!resp.ok) {
+                if (resp.code == 400 || resp.code == 401) {
+                    val err = try {
+                        (parseJson(resp.body) as? JSONObject)?.str("error") ?: ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (err == "invalid_grant") {
+                        if (token == oldToken && refreshToken == refresh) deadRefreshToken = refresh
+                        return RefreshResult.INVALID_GRANT
+                    }
+                }
+                return RefreshResult.TRANSIENT_ERROR
+            }
+            val j = parseJson(resp.body) as? JSONObject ?: return RefreshResult.TRANSIENT_ERROR
+            val newToken = j.str("access_token")
+            if (newToken.isEmpty()) return RefreshResult.TRANSIENT_ERROR
+            var newRefresh = j.str("refresh_token")
+            if (newRefresh.isEmpty()) newRefresh = refresh
+            val expiresIn = j.i64("expires_in")
+            var newExp = parseJwtExp(newToken)
+            if (newExp <= 0L && expiresIn > 0L) newExp = System.currentTimeMillis() / 1000 + expiresIn
+            if (token != oldToken) return RefreshResult.SUCCESS
+            token = newToken
+            prefs.token = newToken
+            refreshToken = newRefresh
+            prefs.refreshToken = newRefresh
+            deadRefreshToken = ""
+            tokenExpiresAtSec = newExp
+            try {
+                onTokensRefreshed?.invoke(oldToken, newToken, newRefresh)
+            } catch (_: Exception) {
+            }
+            return RefreshResult.SUCCESS
+        }
+    }
+
+    private fun ensureFreshToken(): Boolean {
+        val tok = token
+        if (tok.isEmpty()) return true
+        var exp = tokenExpiresAtSec
+        if (exp <= 0L) {
+            exp = parseJwtExp(tok)
+            if (exp <= 0L) return true
+            if (token == tok) tokenExpiresAtSec = exp
+        }
+        val now = System.currentTimeMillis() / 1000
+        if (now + 120 < exp) return true
+        if (isRefreshDead()) return false
+        return refreshSession(tok) == RefreshResult.SUCCESS
     }
 
     // ---------------------------------------------------------------- HTTP
@@ -108,12 +263,18 @@ class SoundCloudApi(val prefs: Prefs) {
         return sb.toString()
     }
 
-    private fun execute(method: String, url: String, headers: Map<String, String>, body: String?): HttpResult {
+    private fun execute(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String?,
+        bodyMedia: MediaType = jsonMedia,
+    ): HttpResult {
         return try {
             val builder = Request.Builder().url(url).header("User-Agent", userAgent)
             for ((k, v) in headers) builder.header(k, v)
             val reqBody = when {
-                body != null -> body.toRequestBody(jsonMedia)
+                body != null -> body.toRequestBody(bodyMedia)
                 method == "POST" || method == "PUT" -> "".toRequestBody(null)
                 else -> null
             }
@@ -185,12 +346,16 @@ class SoundCloudApi(val prefs: Prefs) {
 
     fun apiGet(pathOrUrl: String, allowClientIdRetry: Boolean = true): HttpResult {
         if (!ensureClientId(false)) return HttpResult(error = "Unable to resolve SoundCloud client_id")
+        ensureFreshToken()
+        val tokenUsed = token
         var resp = execute("GET", appendClientId(pathOrUrl), apiHeaders(), null)
-        if ((resp.code == 401 || resp.code == 403) && allowClientIdRetry && token.isEmpty()) {
-            if (ensureClientId(true)) {
+        if ((resp.code == 401 || resp.code == 403) && tokenUsed.isNotEmpty()) {
+            // Expired or revoked access token: refresh once and replay.
+            if (refreshSession(tokenUsed) == RefreshResult.SUCCESS) {
                 resp = execute("GET", appendClientId(pathOrUrl), apiHeaders(), null)
             }
-        } else if (resp.code == 401 && allowClientIdRetry && token.isNotEmpty() && pathOrUrl != "/me") {
+        }
+        if ((resp.code == 401 || resp.code == 403) && allowClientIdRetry) {
             if (ensureClientId(true)) {
                 resp = execute("GET", appendClientId(pathOrUrl), apiHeaders(), null)
             }
@@ -235,8 +400,8 @@ class SoundCloudApi(val prefs: Prefs) {
      * report authInvalid after the token itself is still rejected.
      */
     fun verifySession(): SessionCheck {
-        val authToken = token
-        if (authToken.isEmpty()) return SessionCheck(error = "Sign in required", authInvalid = true)
+        val startEpoch = sessionEpoch
+        if (token.isEmpty()) return SessionCheck(error = "Sign in required", authInvalid = true)
         fun meUrl(useClientId: Boolean): String {
             val cid = if (useClientId) clientId else ""
             return if (cid.isNotEmpty()) {
@@ -245,32 +410,68 @@ class SoundCloudApi(val prefs: Prefs) {
                 "https://api-v2.soundcloud.com/me"
             }
         }
-        fun call(useClientId: Boolean): HttpResult {
-            if (token != authToken) return HttpResult(error = "Session changed")
-            return execute("GET", meUrl(useClientId), authHeaders(authToken), null)
+        fun call(useClientId: Boolean, tok: String): HttpResult {
+            if (sessionEpoch != startEpoch || token != tok) return HttpResult(error = "Session changed")
+            return execute("GET", meUrl(useClientId), authHeaders(tok), null)
         }
-        fun accepted(resp: HttpResult): SessionCheck? {
+        fun accepted(resp: HttpResult, tok: String): SessionCheck? {
             val u = parseMe(resp) ?: return null
-            if (token == authToken) {
+            if (token == tok) {
                 meUserId = u.id
                 prefs.meUserId = u.id
             }
             return SessionCheck(user = u)
         }
+        fun expiredOrTransient(hadRefreshSuccess: Boolean): SessionCheck {
+            return if (!hadRefreshSuccess && (refreshToken.isEmpty() || isRefreshDead())) {
+                SessionCheck(error = "Session expired", authInvalid = true)
+            } else {
+                SessionCheck(error = "Session refresh failed", transient = true)
+            }
+        }
 
         if (clientId.isEmpty()) ensureClientId(false)
-        var resp = call(true)
-        accepted(resp)?.let { return it }
+        // Proactively rotate a token that is about to expire (ignores transient errors).
+        if (refreshToken.isNotEmpty() && !isRefreshDead()) ensureFreshToken()
+        if (sessionEpoch != startEpoch) return SessionCheck(error = "Session changed", transient = true)
+        var authToken = token
+        var hadRefreshSuccess = false
+        var resp = call(true, authToken)
+        accepted(resp, authToken)?.let { return it }
 
         if (resp.code == 401 || resp.code == 403) {
-            if (token != authToken) return SessionCheck(error = "Session changed", transient = true)
+            if (sessionEpoch != startEpoch || token != authToken) return SessionCheck(error = "Session changed", transient = true)
             // A stale client_id is the usual reason an otherwise valid OAuth token gets rejected.
-            if (ensureClientId(true)) resp = call(true)
-            accepted(resp)?.let { return it }
+            if (ensureClientId(true)) resp = call(true, authToken)
+            accepted(resp, authToken)?.let { return it }
             if (resp.code == 401 || resp.code == 403) {
                 // Retry the bare endpoint without client_id before judging the token.
-                resp = call(false)
-                accepted(resp)?.let { return it }
+                resp = call(false, authToken)
+                accepted(resp, authToken)?.let { return it }
+            }
+        }
+
+        if (resp.code == 401 || resp.code == 403) {
+            if (sessionEpoch != startEpoch || token != authToken) return SessionCheck(error = "Session changed", transient = true)
+            // Access token expired or revoked: try the refresh flow before declaring the session dead.
+            when (refreshSession(authToken)) {
+                RefreshResult.SUCCESS -> {
+                    hadRefreshSuccess = true
+                    if (sessionEpoch != startEpoch) return SessionCheck(error = "Session changed", transient = true)
+                    authToken = token
+                    resp = call(true, authToken)
+                    accepted(resp, authToken)?.let { return it }
+                    if (resp.code == 401 || resp.code == 403) {
+                        resp = call(false, authToken)
+                        accepted(resp, authToken)?.let { return it }
+                    }
+                }
+                RefreshResult.NO_REFRESH_TOKEN, RefreshResult.INVALID_GRANT -> {
+                    return SessionCheck(error = "Session expired", authInvalid = true)
+                }
+                RefreshResult.TRANSIENT_ERROR -> {
+                    return SessionCheck(error = "Session refresh failed", transient = true)
+                }
             }
         }
 
@@ -280,30 +481,30 @@ class SoundCloudApi(val prefs: Prefs) {
             } catch (_: InterruptedException) {
                 return SessionCheck(error = "Cancelled", transient = true)
             }
-            resp = call(false)
-            accepted(resp)?.let { return it }
+            resp = call(false, authToken)
+            accepted(resp, authToken)?.let { return it }
             if (resp.code == 401 || resp.code == 403) {
-                return SessionCheck(error = "Session expired", authInvalid = true)
+                return expiredOrTransient(hadRefreshSuccess)
             }
         }
 
         // Network hiccup, timeout, 429 or 5xx: retry with a short backoff and never invalidate.
         for (attempt in 0 until 2) {
-            if (token != authToken) return SessionCheck(error = "Session changed", transient = true)
+            if (sessionEpoch != startEpoch || token != authToken) return SessionCheck(error = "Session changed", transient = true)
             try {
                 Thread.sleep(if (attempt == 0) 500L else 1200L)
             } catch (_: InterruptedException) {
                 return SessionCheck(error = "Cancelled", transient = true)
             }
-            resp = call(false)
-            accepted(resp)?.let { return it }
+            resp = call(false, authToken)
+            accepted(resp, authToken)?.let { return it }
             if (resp.code == 401 || resp.code == 403) {
                 // Re-check with a fresh client_id in case the earlier refresh failed due to the network.
                 ensureClientId(true)
-                resp = call(true)
-                accepted(resp)?.let { return it }
+                resp = call(true, authToken)
+                accepted(resp, authToken)?.let { return it }
                 if (resp.code == 401 || resp.code == 403) {
-                    return SessionCheck(error = "Session expired", authInvalid = true)
+                    return expiredOrTransient(hadRefreshSuccess)
                 }
             }
         }

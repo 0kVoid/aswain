@@ -14,6 +14,7 @@ namespace our::soundcloud {
 struct SessionData {
     std::string oauthToken;
     std::string clientId;
+    std::string refreshToken;
 };
 
 struct SavedAccountData {
@@ -23,6 +24,7 @@ struct SavedAccountData {
     std::string permalinkUrl;
     std::string oauthToken;
     std::string clientId;
+    std::string refreshToken;
     int64_t lastUsedSec = 0;
 };
 

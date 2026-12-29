@@ -127,6 +127,9 @@ SessionData SessionStore::loadSession() const {
             if (j.contains("clientId") && j["clientId"].is_string()) {
                 data.clientId = j["clientId"].get<std::string>();
             }
+            if (j.contains("refreshToken") && j["refreshToken"].is_string()) {
+                data.refreshToken = j["refreshToken"].get<std::string>();
+            }
         }
     } catch (...) {
         return {};
@@ -139,6 +142,7 @@ bool SessionStore::saveSession(const SessionData& session) const {
     return atomicWriteJson(sessionFile_, nlohmann::json{
         {"oauthToken", session.oauthToken},
         {"clientId", session.clientId},
+        {"refreshToken", session.refreshToken},
     });
 }
 
@@ -159,6 +163,7 @@ void SessionStore::clearSession() const {
     nlohmann::json j{
         {"oauthToken", ""},
         {"clientId", data.clientId},
+        {"refreshToken", ""},
     };
     std::ofstream ofs(sessionFile_, std::ios::binary | std::ios::trunc);
     if (ofs.is_open()) {
@@ -1214,6 +1219,7 @@ std::vector<SavedAccountData> readAccountsUnlocked(const std::filesystem::path& 
                 acc.permalinkUrl = item.value("permalinkUrl", std::string{});
                 acc.oauthToken = item.value("oauthToken", std::string{});
                 acc.clientId = item.value("clientId", std::string{});
+                acc.refreshToken = item.value("refreshToken", std::string{});
                 acc.lastUsedSec = item.value("lastUsedSec", int64_t{0});
                 if (acc.userId > 0 && !acc.oauthToken.empty()) {
                     out.push_back(std::move(acc));
@@ -1241,6 +1247,7 @@ bool writeAccountsUnlocked(
             {"permalinkUrl", acc.permalinkUrl},
             {"oauthToken", acc.oauthToken},
             {"clientId", acc.clientId},
+            {"refreshToken", acc.refreshToken},
             {"lastUsedSec", acc.lastUsedSec},
         });
     }
@@ -1272,6 +1279,7 @@ bool SessionStore::upsertAccount(const SavedAccountData& account) const {
             if (entry.avatarUrl.empty()) entry.avatarUrl = existing.avatarUrl;
             if (entry.permalinkUrl.empty()) entry.permalinkUrl = existing.permalinkUrl;
             if (entry.clientId.empty()) entry.clientId = existing.clientId;
+            if (entry.refreshToken.empty()) entry.refreshToken = existing.refreshToken;
             existing = std::move(entry);
             updated = true;
             break;

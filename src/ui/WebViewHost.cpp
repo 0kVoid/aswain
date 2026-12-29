@@ -36,6 +36,7 @@ SOUNDLINE_WV2_UUIDOF(ICoreWebView2WindowCloseRequestedEventHandler)
 #include <windowsx.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -59,6 +60,7 @@ constexpr UINT WM_APP_CLOSE_POPUP = WM_APP + 9;
 constexpr UINT WM_APP_AUTH_REDIRECT = WM_APP + 10;
 constexpr UINT WM_APP_TRAY_ICON = WM_APP + 11;
 constexpr UINT WM_APP_SET_HOTKEYS = WM_APP + 12;
+constexpr UINT WM_APP_UPDATE_COOKIES = WM_APP + 13;
 constexpr UINT_PTR kAuthPollTimerId = 1;
 constexpr UINT_PTR kBridgeReadyTimerId = 2;
 
@@ -272,6 +274,13 @@ std::string wideToUtf8(std::wstring_view w) {
     std::string s(static_cast<size_t>(n), '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
     return s;
+}
+
+double authCookieExpiryEpoch() {
+    const auto nowSec = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    return static_cast<double>(nowSec) + 182.0 * 86400.0;
 }
 
 std::string sanitizeCookieToken(std::string raw) {
@@ -505,6 +514,24 @@ void WebViewHost::openAuthModal(std::string_view url) {
 void WebViewHost::clearSoundCloudCookies() {
     if (mainHwnd_) {
         PostMessageW(mainHwnd_, WM_APP_CLEAR_COOKIES, 0, 0);
+    }
+}
+
+void WebViewHost::updateAuthCookies(std::string_view token, std::string_view refreshToken) {
+    if (token.empty() && refreshToken.empty()) {
+        return;
+    }
+    {
+        std::scoped_lock lock(pendingCookieMutex_);
+        if (!token.empty()) {
+            pendingCookieToken_ = std::string(token);
+        }
+        if (!refreshToken.empty()) {
+            pendingCookieRefreshToken_ = std::string(refreshToken);
+        }
+    }
+    if (mainHwnd_) {
+        PostMessageW(mainHwnd_, WM_APP_UPDATE_COOKIES, 0, 0);
     }
 }
 
@@ -836,6 +863,7 @@ LRESULT WebViewHost::handleMainMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 {
                     std::scoped_lock lock(authResultMutex_);
                     pendingAuthToken_.clear();
+                    pendingAuthRefreshToken_.clear();
                     pendingRedirectUrl_.clear();
                 }
 
@@ -891,6 +919,10 @@ LRESULT WebViewHost::handleMainMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_APP_COMPLETE_AUTH:
             completeAuthOnMainLoop();
+            return 0;
+
+        case WM_APP_UPDATE_COOKIES:
+            applyPendingAuthCookies();
             return 0;
 
         case WM_APP_CLEAR_COOKIES:
@@ -1296,6 +1328,7 @@ void WebViewHost::initMainWebView(bool fallbackIsoDir) {
 
                                 resizeMainWebView();
                                 mainWebView_->Navigate(L"https://app.aswain.local/index.html");
+                                readProfileAuthCookies();
                                 if (authHwnd_ && IsWindow(authHwnd_) && !authWebView_) {
                                     initAuthWebView();
                                 }
@@ -1366,9 +1399,10 @@ void WebViewHost::initApiBridgeWebView() {
                         bridgeSettings->put_AreDefaultContextMenusEnabled(FALSE);
                     }
 
-                    // Ensure oauth_token cookie exists if user signed in by token, without overwriting existing session cookies
+                    // Ensure oauth cookies exist if user signed in by token, without overwriting existing session cookies
                     const std::string tok = controller_.currentOAuthToken();
-                    if (!tok.empty()) {
+                    const std::string refreshTok = controller_.currentRefreshToken();
+                    if (!tok.empty() || !refreshTok.empty()) {
                         ComPtr<ICoreWebView2_2> wv2;
                         if (SUCCEEDED(apiBridgeWebView_.As(&wv2)) && wv2) {
                             ComPtr<ICoreWebView2CookieManager> cookieMgr;
@@ -1376,9 +1410,10 @@ void WebViewHost::initApiBridgeWebView() {
                                 cookieMgr->GetCookies(
                                     L"https://soundcloud.com",
                                     Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                                        [cookieMgr, wTok = utf8ToWide(tok)](HRESULT hrC, ICoreWebView2CookieList* list) -> HRESULT {
+                                        [cookieMgr, wTok = utf8ToWide(tok), wRefresh = utf8ToWide(refreshTok)](HRESULT hrC, ICoreWebView2CookieList* list) -> HRESULT {
                                             if (FAILED(hrC) || !list) return S_OK;
-                                            bool found = false;
+                                            bool foundToken = false;
+                                            bool foundRefresh = false;
                                             UINT cnt = 0;
                                             list->get_Count(&cnt);
                                             for (UINT i = 0; i < cnt; ++i) {
@@ -1387,19 +1422,24 @@ void WebViewHost::initApiBridgeWebView() {
                                                     LPWSTR nm = nullptr;
                                                     ck->get_Name(&nm);
                                                     if (nm) {
-                                                        if (wcscmp(nm, L"oauth_token") == 0) found = true;
+                                                        if (wcscmp(nm, L"oauth_token") == 0) foundToken = true;
+                                                        else if (wcscmp(nm, L"oauth_refresh_token") == 0) foundRefresh = true;
                                                         CoTaskMemFree(nm);
                                                     }
                                                 }
-                                                if (found) break;
                                             }
-                                            if (!found) {
+                                            auto addIfMissing = [&](bool found, const wchar_t* name, const std::wstring& value) {
+                                                if (found || value.empty()) return;
                                                 ComPtr<ICoreWebView2Cookie> cookie;
-                                                if (SUCCEEDED(cookieMgr->CreateCookie(L"oauth_token", wTok.c_str(), L".soundcloud.com", L"/", &cookie)) && cookie) {
+                                                if (SUCCEEDED(cookieMgr->CreateCookie(name, value.c_str(), L".soundcloud.com", L"/", &cookie)) && cookie) {
                                                     cookie->put_IsSecure(TRUE);
+                                                    cookie->put_IsHttpOnly(TRUE);
+                                                    cookie->put_Expires(authCookieExpiryEpoch());
                                                     cookieMgr->AddOrUpdateCookie(cookie.Get());
                                                 }
-                                            }
+                                            };
+                                            addIfMissing(foundToken, L"oauth_token", wTok);
+                                            addIfMissing(foundRefresh, L"oauth_refresh_token", wRefresh);
                                             return S_OK;
                                         })
                                         .Get());
@@ -1862,6 +1902,8 @@ void WebViewHost::checkAuthCookies() {
                 }
                 UINT count = 0;
                 list->get_Count(&count);
+                std::string token;
+                std::string refresh;
                 for (UINT i = 0; i < count; ++i) {
                     ComPtr<ICoreWebView2Cookie> cookie;
                     if (SUCCEEDED(list->GetValueAtIndex(i, &cookie)) && cookie) {
@@ -1874,22 +1916,153 @@ void WebViewHost::checkAuthCookies() {
                         if (name) CoTaskMemFree(name);
                         if (value) CoTaskMemFree(value);
 
-                        if (wName == L"oauth_token" && !wVal.empty()) {
-                            const std::string token = sanitizeCookieToken(wideToUtf8(wVal));
-                            if (!token.empty()) {
-                                authCompleted_.store(true);
-                                {
-                                    std::scoped_lock lock(authResultMutex_);
-                                    pendingAuthToken_ = token;
-                                }
-                                if (mainHwnd_ && IsWindow(mainHwnd_)) {
-                                    PostMessageW(mainHwnd_, WM_APP_COMPLETE_AUTH, 0, 0);
-                                }
-                                break;
+                        if (wName == L"oauth_token" && token.empty()) {
+                            token = sanitizeCookieToken(wideToUtf8(wVal));
+                        } else if (wName == L"oauth_refresh_token" && refresh.empty()) {
+                            refresh = sanitizeCookieToken(wideToUtf8(wVal));
+                        }
+                    }
+                }
+                if (token.empty()) {
+                    return S_OK;
+                }
+                authCompleted_.store(true);
+                {
+                    std::scoped_lock lock(authResultMutex_);
+                    pendingAuthToken_ = token;
+                    pendingAuthRefreshToken_ = refresh;
+                }
+                if (mainHwnd_ && IsWindow(mainHwnd_)) {
+                    PostMessageW(mainHwnd_, WM_APP_COMPLETE_AUTH, 0, 0);
+                }
+                return S_OK;
+            })
+            .Get());
+}
+
+void WebViewHost::readProfileAuthCookies() {
+    if (!mainWebView_) {
+        controller_.onProfileAuthCookies({}, {});
+        return;
+    }
+    ComPtr<ICoreWebView2_2> wv2;
+    if (FAILED(mainWebView_.As(&wv2)) || !wv2) {
+        controller_.onProfileAuthCookies({}, {});
+        return;
+    }
+    ComPtr<ICoreWebView2CookieManager> cookieMgr;
+    if (FAILED(wv2->get_CookieManager(&cookieMgr)) || !cookieMgr) {
+        controller_.onProfileAuthCookies({}, {});
+        return;
+    }
+    cookieMgr->GetCookies(
+        L"https://soundcloud.com",
+        Callback<ICoreWebView2GetCookiesCompletedHandler>(
+            [this, cookieMgr](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+                std::string token;
+                std::string refresh;
+                if (SUCCEEDED(hr) && list) {
+                    UINT count = 0;
+                    list->get_Count(&count);
+                    for (UINT i = 0; i < count; ++i) {
+                        ComPtr<ICoreWebView2Cookie> cookie;
+                        if (SUCCEEDED(list->GetValueAtIndex(i, &cookie)) && cookie) {
+                            LPWSTR name = nullptr;
+                            LPWSTR value = nullptr;
+                            cookie->get_Name(&name);
+                            cookie->get_Value(&value);
+                            const std::wstring wName = name ? name : L"";
+                            const std::wstring wVal = value ? value : L"";
+                            if (name) CoTaskMemFree(name);
+                            if (value) CoTaskMemFree(value);
+
+                            if (wName == L"oauth_token" && token.empty()) {
+                                token = sanitizeCookieToken(wideToUtf8(wVal));
+                            } else if (wName == L"oauth_refresh_token" && refresh.empty()) {
+                                refresh = sanitizeCookieToken(wideToUtf8(wVal));
                             }
                         }
                     }
                 }
+                controller_.onProfileAuthCookies(token, refresh);
+                return S_OK;
+            })
+            .Get());
+}
+
+void WebViewHost::applyPendingAuthCookies() {
+    std::string token;
+    std::string refresh;
+    {
+        std::scoped_lock lock(pendingCookieMutex_);
+        token = std::move(pendingCookieToken_);
+        pendingCookieToken_.clear();
+        refresh = std::move(pendingCookieRefreshToken_);
+        pendingCookieRefreshToken_.clear();
+    }
+    if (!token.empty() || !refresh.empty()) {
+        applyAuthCookies(token, refresh);
+    }
+}
+
+void WebViewHost::applyAuthCookies(const std::string& token, const std::string& refreshToken) {
+    if (!mainWebView_) {
+        return;
+    }
+    ComPtr<ICoreWebView2_2> wv2;
+    if (FAILED(mainWebView_.As(&wv2)) || !wv2) {
+        return;
+    }
+    ComPtr<ICoreWebView2CookieManager> cookieMgr;
+    if (FAILED(wv2->get_CookieManager(&cookieMgr)) || !cookieMgr) {
+        return;
+    }
+    cookieMgr->GetCookies(
+        L"https://soundcloud.com",
+        Callback<ICoreWebView2GetCookiesCompletedHandler>(
+            [cookieMgr, token, refresh = refreshToken](HRESULT hr, ICoreWebView2CookieList* list) mutable -> HRESULT {
+                ComPtr<ICoreWebView2Cookie> existingToken;
+                ComPtr<ICoreWebView2Cookie> existingRefresh;
+                if (SUCCEEDED(hr) && list) {
+                    UINT count = 0;
+                    list->get_Count(&count);
+                    for (UINT i = 0; i < count; ++i) {
+                        ComPtr<ICoreWebView2Cookie> cookie;
+                        if (SUCCEEDED(list->GetValueAtIndex(i, &cookie)) && cookie) {
+                            LPWSTR name = nullptr;
+                            cookie->get_Name(&name);
+                            if (name) {
+                                if (wcscmp(name, L"oauth_token") == 0 && !existingToken) {
+                                    existingToken = cookie;
+                                } else if (wcscmp(name, L"oauth_refresh_token") == 0 && !existingRefresh) {
+                                    existingRefresh = cookie;
+                                }
+                                CoTaskMemFree(name);
+                            }
+                        }
+                    }
+                }
+                const double expires = authCookieExpiryEpoch();
+                auto apply = [&](ComPtr<ICoreWebView2Cookie>& existing, const wchar_t* name, const std::string& value) {
+                    if (value.empty()) return;
+                    if (existing) {
+                        existing->put_Value(utf8ToWide(value).c_str());
+                        existing->put_IsSecure(TRUE);
+                        existing->put_IsHttpOnly(TRUE);
+                        existing->put_Expires(expires);
+                        cookieMgr->AddOrUpdateCookie(existing.Get());
+                        return;
+                    }
+                    ComPtr<ICoreWebView2Cookie> cookie;
+                    if (SUCCEEDED(cookieMgr->CreateCookie(name, utf8ToWide(value).c_str(), L".soundcloud.com", L"/", &cookie)) && cookie) {
+                        cookie->put_IsSecure(TRUE);
+                        cookie->put_IsHttpOnly(TRUE);
+                        cookie->put_Expires(expires);
+                        cookieMgr->AddOrUpdateCookie(cookie.Get());
+                    }
+                };
+                apply(existingToken, L"oauth_token", token);
+                apply(existingRefresh, L"oauth_refresh_token", refresh);
                 return S_OK;
             })
             .Get());
@@ -1897,10 +2070,13 @@ void WebViewHost::checkAuthCookies() {
 
 void WebViewHost::completeAuthOnMainLoop() {
     std::string token;
+    std::string refresh;
     {
         std::scoped_lock lock(authResultMutex_);
         token = std::move(pendingAuthToken_);
         pendingAuthToken_.clear();
+        refresh = std::move(pendingAuthRefreshToken_);
+        pendingAuthRefreshToken_.clear();
     }
     destroyAuthWindows();
     // Reset API bridge so it picks up fresh cookies cleanly
@@ -1913,7 +2089,7 @@ void WebViewHost::completeAuthOnMainLoop() {
     apiBridgeReady_ = false;
 
     if (!token.empty()) {
-        controller_.onAuthSuccess(token, {});
+        controller_.onAuthSuccess(token, {}, refresh);
         initApiBridgeWebView();
     }
 }

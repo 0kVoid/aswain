@@ -34,6 +34,7 @@ public:
     void postEnvelopeToUi(std::string&& envelopeJson);
     void openAuthModal(std::string_view url = "https://soundcloud.com/signin");
     void clearSoundCloudCookies();
+    void updateAuthCookies(std::string_view token, std::string_view refreshToken);
     void setGlobalMediaKeysEnabled(bool enabled);
     void setCustomHotkeys(const platform::CustomHotkeyBindings& bindings);
 
@@ -88,6 +89,9 @@ private:
     void flushPendingEvents();
     void checkAuthCookies();
     void completeAuthOnMainLoop();
+    void readProfileAuthCookies();
+    void applyPendingAuthCookies();
+    void applyAuthCookies(const std::string& token, const std::string& refreshToken);
     void destroyAuthWindows();
     void resizeMainWebView();
     void resizeAuthWebView();
@@ -152,7 +156,11 @@ private:
     bool authVerifyDone_ = false;
     std::mutex authResultMutex_;
     std::string pendingAuthToken_;
+    std::string pendingAuthRefreshToken_;
     std::string pendingAuthUrl_ = "https://soundcloud.com/signin";
+    std::mutex pendingCookieMutex_;
+    std::string pendingCookieToken_;
+    std::string pendingCookieRefreshToken_;
     std::wstring pendingRedirectUrl_;
     int authRedirectCount_ = 0;
 

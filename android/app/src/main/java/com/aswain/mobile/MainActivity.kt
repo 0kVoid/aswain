@@ -44,8 +44,9 @@ class MainActivity : AppCompatActivity(), AppHost {
 
     private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val token = result.data?.getStringExtra(AuthActivity.EXTRA_TOKEN) ?: ""
+        val refresh = result.data?.getStringExtra(AuthActivity.EXTRA_REFRESH_TOKEN) ?: ""
         if (result.resultCode == RESULT_OK && token.isNotEmpty()) {
-            backend.onAuthTokenReceived(token)
+            backend.onAuthTokenReceived(token, refresh)
         } else {
             backend.onAuthCancelled()
         }
@@ -255,6 +256,46 @@ class MainActivity : AppCompatActivity(), AppHost {
             CookieManager.getInstance().flush()
         } catch (_: Exception) {
         }
+    }
+
+    override fun readAuthCookies(): Pair<String, String> {
+        var tok = ""
+        var refresh = ""
+        for (host in listOf(
+            "https://soundcloud.com",
+            "https://www.soundcloud.com",
+            "https://m.soundcloud.com",
+            "https://secure.soundcloud.com"
+        )) {
+            val cookie = try {
+                CookieManager.getInstance().getCookie(host)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (tok.isEmpty()) {
+                Regex("(?:^|;\\s*)oauth_token=([^;]+)").find(cookie)?.groupValues?.getOrNull(1)?.let { raw ->
+                    tok = decodeCookieValue(raw)
+                }
+            }
+            if (refresh.isEmpty()) {
+                Regex("(?:^|;\\s*)oauth_refresh_token=([^;]+)").find(cookie)?.groupValues?.getOrNull(1)?.let { raw ->
+                    refresh = decodeCookieValue(raw)
+                }
+            }
+            if (tok.isNotEmpty() && refresh.isNotEmpty()) break
+        }
+        return Pair(tok, refresh)
+    }
+
+    private fun decodeCookieValue(raw: String): String {
+        var t = raw.trim().trim('"')
+        if (t.contains('%')) {
+            try {
+                t = java.net.URLDecoder.decode(t, "UTF-8")
+            } catch (_: Exception) {
+            }
+        }
+        return t.trim().trim('"')
     }
 
     override fun openExternal(url: String) {

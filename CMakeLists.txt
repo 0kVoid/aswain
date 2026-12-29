@@ -94,6 +94,7 @@ add_library(our_core STATIC
     src/soundcloud/HlsParser.cpp
     src/soundcloud/SessionStore.cpp
     src/soundcloud/SoundCloudClient.cpp
+    src/lyrics/Lyrics.cpp
     src/audio/MiniaudioImpl.cpp
     src/audio/AudioDsp.cpp
     src/audio/TempoStretcher.cpp

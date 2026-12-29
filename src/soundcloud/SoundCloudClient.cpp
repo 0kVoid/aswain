@@ -46,6 +46,65 @@ std::string extractAppVersion(const std::string& html) {
     return {};
 }
 
+int base64UrlValue(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+
+std::string base64UrlDecode(std::string_view in) {
+    std::string out;
+    out.reserve(in.size() * 3 / 4);
+    int val = 0;
+    int bits = 0;
+    for (char c : in) {
+        if (c == '=') break;
+        const int d = base64UrlValue(c);
+        if (d < 0) continue;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((val >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+struct JwtClaims {
+    int64_t exp = 0;
+    std::string clientId;
+};
+
+JwtClaims parseJwtClaims(std::string_view token) {
+    JwtClaims out;
+    const size_t first = token.find('.');
+    if (first == std::string_view::npos) return out;
+    const size_t second = token.find('.', first + 1);
+    if (second == std::string_view::npos || second <= first + 1) return out;
+    const std::string payload = base64UrlDecode(token.substr(first + 1, second - first - 1));
+    if (payload.empty()) return out;
+    try {
+        const auto j = nlohmann::json::parse(payload);
+        if (!j.is_object()) return out;
+        if (j.contains("exp")) {
+            if (j["exp"].is_number_integer()) {
+                out.exp = j["exp"].get<int64_t>();
+            } else if (j["exp"].is_number()) {
+                out.exp = static_cast<int64_t>(j["exp"].get<double>());
+            }
+        }
+        if (j.contains("client_id") && j["client_id"].is_string()) {
+            out.clientId = j["client_id"].get<std::string>();
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
 std::string toLowerUtf8Copy(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
@@ -998,24 +1057,57 @@ SoundCloudClient::SoundCloudClient(core::DiskCache& cache, SessionStore& session
     const SessionData saved = sessionStore_.loadSession();
     oauthToken_ = saved.oauthToken;
     clientId_ = saved.clientId;
+    refreshToken_ = saved.refreshToken;
+    tokenExpiresAtSec_ = parseJwtClaims(oauthToken_).exp;
     refreshOfflineIds();
 }
 
-void SoundCloudClient::setSession(std::string oauthToken, std::string clientId) {
+void SoundCloudClient::persistSession() {
+    SessionData data;
     {
         std::scoped_lock lock(authMutex_);
+        data.oauthToken = oauthToken_;
+        data.clientId = clientId_;
+        data.refreshToken = refreshToken_;
+    }
+    sessionStore_.saveSession(data);
+}
+
+void SoundCloudClient::setSession(std::string oauthToken, std::string clientId, std::string refreshToken) {
+    const JwtClaims claims = parseJwtClaims(oauthToken);
+    {
+        std::scoped_lock lock(authMutex_);
+        const bool sameToken = (oauthToken == oauthToken_);
         oauthToken_ = std::move(oauthToken);
         if (!clientId.empty()) {
             clientId_ = std::move(clientId);
+        } else if (!claims.clientId.empty()) {
+            clientId_ = claims.clientId;
         }
+        if (!refreshToken.empty()) {
+            refreshToken_ = std::move(refreshToken);
+        } else if (!sameToken) {
+            refreshToken_.clear();
+        }
+        deadRefreshToken_.clear();
+        tokenExpiresAtSec_ = claims.exp;
     }
-    sessionStore_.saveSession(SessionData{this->oauthToken(), this->clientId()});
+    persistSession();
+}
+
+void SoundCloudClient::setAuthRefreshedCallback(
+    std::function<void(const std::string&, const std::string&)> cb) {
+    std::scoped_lock lock(authCbMutex_);
+    authRefreshedCb_ = std::move(cb);
 }
 
 void SoundCloudClient::clearSession() {
     {
         std::scoped_lock lock(authMutex_);
         oauthToken_.clear();
+        refreshToken_.clear();
+        deadRefreshToken_.clear();
+        tokenExpiresAtSec_ = 0;
     }
     meUserId_.store(0);
     likedIdsLoaded_.store(false);
@@ -1052,6 +1144,223 @@ std::string SoundCloudClient::clientId() const {
     return clientId_;
 }
 
+std::string SoundCloudClient::refreshToken() const {
+    std::scoped_lock lock(authMutex_);
+    return refreshToken_;
+}
+
+bool SoundCloudClient::hasRefreshToken() const {
+    std::scoped_lock lock(authMutex_);
+    return !refreshToken_.empty();
+}
+
+bool SoundCloudClient::isRefreshDead() {
+    std::scoped_lock lock(authMutex_);
+    return refreshToken_.empty() || (!deadRefreshToken_.empty() && deadRefreshToken_ == refreshToken_);
+}
+
+bool SoundCloudClient::adoptRefreshToken(const std::string& oauthToken, const std::string& refreshToken) {
+    if (oauthToken.empty() || refreshToken.empty()) {
+        return false;
+    }
+    {
+        std::scoped_lock lock(authMutex_);
+        if (oauthToken_.empty() || !refreshToken_.empty()) {
+            return false;
+        }
+        if (oauthToken != oauthToken_) {
+            return false;
+        }
+        refreshToken_ = refreshToken;
+        deadRefreshToken_.clear();
+    }
+    persistSession();
+    const auto accounts = sessionStore_.loadAccounts();
+    for (auto acc : accounts) {
+        if (acc.oauthToken == oauthToken && acc.refreshToken != refreshToken) {
+            acc.refreshToken = refreshToken;
+            (void)sessionStore_.upsertAccount(acc);
+        }
+    }
+    return true;
+}
+
+RefreshResult SoundCloudClient::refreshSession(std::string_view failedToken) {
+    std::scoped_lock refreshLock(refreshMutex_);
+    std::string oldToken;
+    std::string refreshTok;
+    std::string cid;
+    {
+        std::scoped_lock lock(authMutex_);
+        oldToken = oauthToken_;
+        if (!oldToken.empty() && !failedToken.empty() && oldToken != failedToken) {
+            // Another thread already refreshed the session.
+            return RefreshResult::Success;
+        }
+        if (oldToken.empty()) {
+            return RefreshResult::NoRefreshToken;
+        }
+        if (refreshToken_.empty()) {
+            return RefreshResult::NoRefreshToken;
+        }
+        if (!deadRefreshToken_.empty() && deadRefreshToken_ == refreshToken_) {
+            return RefreshResult::InvalidGrant;
+        }
+        refreshTok = refreshToken_;
+        cid = clientId_;
+    }
+
+    // Refresh tokens are bound to the client that issued them; the JWT claim is
+    // the most reliable source, the scraped web client_id is the fallback.
+    const JwtClaims claims = parseJwtClaims(oldToken);
+    if (!claims.clientId.empty()) {
+        cid = claims.clientId;
+    }
+    if (cid.empty()) {
+        if (ensureClientId(false)) {
+            cid = clientId();
+        }
+    }
+    if (cid.empty()) {
+        return RefreshResult::TransientError;
+    }
+
+    const std::map<std::string, std::string> headers{
+        {"Accept", "application/json"},
+        {"Content-Type", "application/x-www-form-urlencoded"},
+        {"Origin", "https://soundcloud.com"},
+        {"Referer", "https://soundcloud.com/"},
+    };
+    const std::string body =
+        "grant_type=refresh_token&refresh_token=" + HttpClient::urlEncode(refreshTok) +
+        "&client_id=" + HttpClient::urlEncode(cid);
+    const HttpResponse resp = http_.request(
+        "POST", "https://secure.soundcloud.com/oauth/token", headers, body);
+
+    if (resp.statusCode == 0) {
+        return RefreshResult::TransientError;
+    }
+    if (!resp.ok()) {
+        if (resp.statusCode == 400 || resp.statusCode == 401) {
+            std::string errCode;
+            try {
+                const auto j = nlohmann::json::parse(resp.body);
+                if (j.is_object() && j.contains("error") && j["error"].is_string()) {
+                    errCode = j["error"].get<std::string>();
+                }
+            } catch (...) {
+            }
+            if (errCode == "invalid_grant") {
+                std::scoped_lock lock(authMutex_);
+                if (oauthToken_ == oldToken && refreshToken_ == refreshTok) {
+                    deadRefreshToken_ = refreshTok;
+                }
+                return RefreshResult::InvalidGrant;
+            }
+        }
+        return RefreshResult::TransientError;
+    }
+
+    std::string newToken;
+    std::string newRefresh;
+    int64_t expiresIn = 0;
+    try {
+        const auto j = nlohmann::json::parse(resp.body);
+        if (j.is_object()) {
+            if (j.contains("access_token") && j["access_token"].is_string()) {
+                newToken = j["access_token"].get<std::string>();
+            }
+            if (j.contains("refresh_token") && j["refresh_token"].is_string()) {
+                newRefresh = j["refresh_token"].get<std::string>();
+            }
+            if (j.contains("expires_in") && j["expires_in"].is_number()) {
+                expiresIn = static_cast<int64_t>(j["expires_in"].get<double>());
+            }
+        }
+    } catch (...) {
+        return RefreshResult::TransientError;
+    }
+    if (newToken.empty()) {
+        return RefreshResult::TransientError;
+    }
+    if (newRefresh.empty()) {
+        newRefresh = refreshTok;
+    }
+
+    int64_t newExp = parseJwtClaims(newToken).exp;
+    if (newExp <= 0 && expiresIn > 0) {
+        newExp = nowEpochSec() + expiresIn;
+    }
+
+    {
+        std::scoped_lock lock(authMutex_);
+        if (oauthToken_ != oldToken) {
+            // Session changed (account switch / sign out) while refresh was in flight.
+            return RefreshResult::Success;
+        }
+        oauthToken_ = newToken;
+        refreshToken_ = newRefresh;
+        deadRefreshToken_.clear();
+        tokenExpiresAtSec_ = newExp;
+    }
+    persistSession();
+
+    // Keep saved accounts in sync with the rotated tokens.
+    {
+        const auto accounts = sessionStore_.loadAccounts();
+        for (auto acc : accounts) {
+            if (acc.oauthToken == oldToken || acc.refreshToken == refreshTok) {
+                acc.oauthToken = newToken;
+                acc.refreshToken = newRefresh;
+                (void)sessionStore_.upsertAccount(acc);
+            }
+        }
+    }
+
+    std::function<void(const std::string&, const std::string&)> cb;
+    {
+        std::scoped_lock lock(authCbMutex_);
+        cb = authRefreshedCb_;
+    }
+    if (cb) {
+        cb(newToken, newRefresh);
+    }
+    return RefreshResult::Success;
+}
+
+bool SoundCloudClient::ensureFreshToken() {
+    std::string token;
+    int64_t expiresAt = 0;
+    bool canRefresh = false;
+    {
+        std::scoped_lock lock(authMutex_);
+        token = oauthToken_;
+        expiresAt = tokenExpiresAtSec_;
+        canRefresh = !refreshToken_.empty() && deadRefreshToken_ != refreshToken_;
+    }
+    if (token.empty()) {
+        return true;
+    }
+    if (expiresAt <= 0) {
+        const JwtClaims claims = parseJwtClaims(token);
+        if (claims.exp <= 0) {
+            return true;
+        }
+        expiresAt = claims.exp;
+        std::scoped_lock lock(authMutex_);
+        if (oauthToken_ == token) {
+            tokenExpiresAtSec_ = claims.exp;
+        }
+    }
+    if (nowEpochSec() + 120 < expiresAt) {
+        return true;
+    }
+    if (!canRefresh) {
+        return false;
+    }
+    return refreshSession(token) == RefreshResult::Success;
+}
+
 bool SoundCloudClient::ensureClientId(bool forceRefresh) {
     if (!forceRefresh) {
         std::scoped_lock lock(authMutex_);
@@ -1086,7 +1395,7 @@ bool SoundCloudClient::ensureClientId(bool forceRefresh) {
                 std::scoped_lock lock(authMutex_);
                 clientId_ = found;
             }
-            sessionStore_.saveSession(SessionData{oauthToken(), found});
+            persistSession();
             return true;
         }
     }
@@ -1135,19 +1444,26 @@ HttpResponse SoundCloudClient::apiGet(
         err.error = "Unable to resolve SoundCloud client_id";
         return err;
     }
+    (void)ensureFreshToken();
 
     const std::string fullUrl = appendClientId(pathOrUrl);
+    const std::string tokenUsed = oauthToken();
     HttpResponse resp = http_.get(fullUrl, buildApiHeaders(true), cancelFlag);
-    if ((resp.statusCode == 401 || resp.statusCode == 403) && allowClientIdRetry && !hasAuthToken()) {
-        if (ensureClientId(true)) {
-            const std::string retriedUrl = appendClientId(pathOrUrl);
-            resp = http_.get(retriedUrl, buildApiHeaders(true), cancelFlag);
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+        // An expired or revoked access token: refresh it once with the
+        // refresh token, then replay the request with the new token.
+        if (!tokenUsed.empty() && hasRefreshToken()) {
+            if (refreshSession(tokenUsed) == RefreshResult::Success) {
+                const std::string retriedUrl = appendClientId(pathOrUrl);
+                resp = http_.get(retriedUrl, buildApiHeaders(true), cancelFlag);
+            }
         }
-    } else if (resp.statusCode == 401 && allowClientIdRetry && hasAuthToken() && pathOrUrl != "/me") {
-        // Retry once with refreshed client_id only if not an expired /me session check
-        if (ensureClientId(true)) {
-            const std::string retriedUrl = appendClientId(pathOrUrl);
-            resp = http_.get(retriedUrl, buildApiHeaders(true), cancelFlag);
+        // A cached public client_id can also go stale; refresh it once when allowed.
+        if ((resp.statusCode == 401 || resp.statusCode == 403) && allowClientIdRetry) {
+            if (ensureClientId(true)) {
+                const std::string retriedUrl = appendClientId(pathOrUrl);
+                resp = http_.get(retriedUrl, buildApiHeaders(true), cancelFlag);
+            }
         }
     }
     return resp;
@@ -1171,8 +1487,16 @@ std::optional<core::User> SoundCloudClient::fetchMe(std::string* outError) {
         }
         resp = apiGet("/me", false);
     }
-    if (resp.statusCode == 401) {
-        if (outError) *outError = "Session expired";
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+        if (outError) {
+            if (isRefreshDead()) {
+                *outError = "Session expired";
+            } else {
+                // The refresh token is still present but refreshing failed
+                // transiently (network / endpoint hiccup): keep the session.
+                *outError = "Session refresh failed";
+            }
+        }
         return std::nullopt;
     }
     if (!resp.ok()) {

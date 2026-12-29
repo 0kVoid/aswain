@@ -913,6 +913,38 @@ body.aswain-mobile .now-main-col {
   gap: 14px;
 }
 
+body.aswain-mobile .now-lyrics-panel {
+  padding: 14px;
+}
+
+body.aswain-mobile .lyrics-head {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+body.aswain-mobile .lyrics-lines {
+  max-height: 200px;
+  padding: 6px;
+}
+
+body.aswain-mobile .lyric-line {
+  font-size: 13.5px;
+  padding: 6px;
+}
+
+body.aswain-mobile .lyrics-plain {
+  max-height: 220px;
+}
+
+body.aswain-mobile .spectrum-stage {
+  padding: 10px 8px 8px;
+}
+
+body.aswain-mobile #nowSpectrumCanvas {
+  height: 172px;
+}
+
+
 body.aswain-mobile .now-stage {
   will-change: transform;
 }

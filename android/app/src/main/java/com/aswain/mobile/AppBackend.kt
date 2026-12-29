@@ -8,8 +8,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -20,6 +23,7 @@ interface AppHost {
     fun openExternal(url: String)
     fun copyToClipboard(text: String)
     fun clearWebCache()
+    fun readAuthCookies(): Pair<String, String> = Pair("", "")
 }
 
 data class AppSettings(
@@ -266,6 +270,45 @@ class AppBackend(private val prefs: Prefs) {
     private var waveMode = "taste"
     private var initialized = false
     private var lastMainTick = 0L
+
+    private val lyricsLock = Any()
+    private var lyricsRequest: JSONObject? = null
+    private var lyricsKey = ""
+    private var lyricsBase: JSONObject = JSONObject().put("state", "idle")
+    private val lyricsCache = object : LinkedHashMap<String, JSONObject>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?): Boolean = size > 200
+    }
+    private val lyricsOffsets = HashMap<String, Double>()
+    private val lyricsGen = AtomicLong(0)
+    private val lyricsHttp = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    init {
+        api.onTokensRefreshed = { oldToken, newToken, newRefresh ->
+            updateAccountTokens(oldToken, newToken, newRefresh)
+            emitAccountsState()
+        }
+    }
+
+    private fun updateAccountTokens(oldToken: String, newToken: String, newRefresh: String) {
+        if (oldToken.isEmpty() || newToken.isEmpty()) return
+        val arr = prefs.jsonArrayFromString(prefs.accountsJson)
+        if (arr.length() == 0) return
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.str("token") == oldToken) {
+                o.put("token", newToken)
+                if (newRefresh.isNotEmpty()) o.put("refreshToken", newRefresh)
+                if (o.str("clientId").isEmpty() && api.clientId.isNotEmpty()) o.put("clientId", api.clientId)
+                changed = true
+            }
+        }
+        if (changed) prefs.accountsJson = arr.toString()
+    }
 
     // ------------------------------------------------------------- Infrastructure
 
@@ -776,6 +819,14 @@ class AppBackend(private val prefs: Prefs) {
         if (api.hasToken && currentUser == null && api.meUserId > 0) {
             currentUser = cachedAccountUser(api.meUserId)
         }
+        // Older installs stored only the access token; recover the refresh cookie from the WebView
+        // cookie jar once so the session can refresh itself instead of expiring after 24h.
+        if (api.hasToken && api.refreshToken.isEmpty()) {
+            val (cookieToken, cookieRefresh) = host?.readAuthCookies() ?: Pair("", "")
+            if (cookieToken.isNotEmpty() && cookieRefresh.isNotEmpty() && cookieToken == api.token) {
+                api.adoptRefreshToken(cookieToken, cookieRefresh)
+            }
+        }
         val s = settings
         val disliked = api.dislikedIdsSnapshot()
         emit(
@@ -799,9 +850,9 @@ class AppBackend(private val prefs: Prefs) {
             api.ensureClientId(false)
             var discoverLoaded = false
             if (api.hasToken) {
-                val tokenAtStart = api.token
+                val epochAtStart = api.sessionEpoch
                 val check = api.verifySession()
-                if (api.token != tokenAtStart) {
+                if (api.sessionEpoch != epochAtStart) {
                     // Account was switched/signed out while verification was in flight.
                 } else if (check.user != null) {
                     val me = check.user
@@ -896,9 +947,9 @@ class AppBackend(private val prefs: Prefs) {
             while (isActive) {
                 delay(8 * 60 * 1000L)
                 if (!api.hasToken) continue
-                val before = api.token
+                val beforeEpoch = api.sessionEpoch
                 val check = api.verifySession()
-                if (api.token != before) continue
+                if (api.sessionEpoch != beforeEpoch) continue
                 if (check.user != null) {
                     if (currentUser == null || currentUser?.id != check.user.id) {
                         currentUser = check.user
@@ -1738,6 +1789,7 @@ class AppBackend(private val prefs: Prefs) {
                 .put("avatarUrl", me.avatarUrl)
                 .put("permalinkUrl", me.permalinkUrl)
                 .put("token", api.token)
+                .put("refreshToken", api.refreshToken)
                 .put("clientId", api.clientId)
                 .put("lastUsedSec", System.currentTimeMillis() / 1000)
         )
@@ -1757,8 +1809,9 @@ class AppBackend(private val prefs: Prefs) {
         emitAccountsState()
     }
 
-    fun onAuthTokenReceived(tokenRaw: String) {
+    fun onAuthTokenReceived(tokenRaw: String, refreshRaw: String = "") {
         val token = sanitizeToken(tokenRaw)
+        val refresh = sanitizeToken(refreshRaw)
         emit("authModalState", JSONObject().put("open", false))
         if (token.isEmpty()) {
             toast("error", tr("Введите непустой OAuth-токен", "Enter a valid OAuth token"))
@@ -1768,8 +1821,9 @@ class AppBackend(private val prefs: Prefs) {
             api.ensureClientId(false)
             val prevToken = api.token
             val prevClientId = api.clientId
+            val prevRefresh = api.refreshToken
             val prevUser = currentUser
-            api.setSession(token)
+            api.setSession(token, "", refresh)
             val check = api.verifySession()
             val me = check.user
             if (me != null) {
@@ -1793,7 +1847,14 @@ class AppBackend(private val prefs: Prefs) {
             } else if (check.authInvalid) {
                 if (prevToken.isNotEmpty() && prevToken != token) {
                     // Never throw away a working session because a fresh token was rejected.
-                    api.setSession(prevToken, prevClientId)
+                    api.setSession(prevToken, prevClientId, prevRefresh)
+                    currentUser = prevUser
+                    emitAuthState()
+                    toast("error", tr("Токен не подошёл. Предыдущая сессия сохранена.", "Token rejected. Previous session kept."))
+                } else if (prevToken == token && prevRefresh.isNotEmpty() && refresh.isEmpty()) {
+                    // Re-authenticating the same account with a fresh token cookie: keep the
+                    // previous session if the new token was rejected.
+                    api.setSession(prevToken, prevClientId, prevRefresh)
                     currentUser = prevUser
                     emitAuthState()
                     toast("error", tr("Токен не подошёл. Предыдущая сессия сохранена.", "Token rejected. Previous session kept."))
@@ -1808,7 +1869,7 @@ class AppBackend(private val prefs: Prefs) {
                 // Network/API hiccup: keep the freshly saved token for the next launch/check,
                 // but do not break an already working session in the current UI.
                 if (prevToken.isNotEmpty() && prevToken != token) {
-                    api.setSession(prevToken, prevClientId)
+                    api.setSession(prevToken, prevClientId, prevRefresh)
                     currentUser = prevUser
                     emitAuthState()
                 }
@@ -1854,11 +1915,13 @@ class AppBackend(private val prefs: Prefs) {
             toast("error", tr("Сохранённая сессия не найдена", "Saved account session not found"))
             return
         }
+        val targetRefresh = t.str("refreshToken")
         scope.launch {
             val prevToken = api.token
             val prevClientId = api.clientId
+            val prevRefresh = api.refreshToken
             val prevUser = currentUser
-            api.setSession(token, t.str("clientId"))
+            api.setSession(token, t.str("clientId"), targetRefresh)
             val check = api.verifySession()
             val me = check.user
             if (me != null) {
@@ -1882,7 +1945,7 @@ class AppBackend(private val prefs: Prefs) {
                 }
             } else {
                 // Switch failed: put the previous session back so the app stays usable.
-                if (prevToken.isNotEmpty()) api.setSession(prevToken, prevClientId) else api.clearSession()
+                if (prevToken.isNotEmpty()) api.setSession(prevToken, prevClientId, prevRefresh) else api.clearSession()
                 currentUser = prevUser
                 emitAuthState()
                 val msg = if (check.authInvalid) {
@@ -1909,6 +1972,19 @@ class AppBackend(private val prefs: Prefs) {
         toast("info", tr("Аккаунт удалён из списка", "Account removed from saved list"))
         if (currentUser?.id == userId && out.isNotEmpty()) {
             handleSwitchAccount(out.first().i64("id"))
+        } else if (currentUser?.id == userId) {
+            // Removed the active account and no saved accounts remain: sign out cleanly.
+            scope.launch {
+                api.clearSession()
+                currentUser = null
+                synchronized(waveSeen) {
+                    waveSeen.clear()
+                    waveRecent.clear()
+                }
+                host?.clearWebViewData()
+                emitAuthState()
+                handleDiscover(true)
+            }
         } else {
             emitAccountsState()
         }
@@ -2074,7 +2150,7 @@ class AppBackend(private val prefs: Prefs) {
                 emit("authModalState", JSONObject().put("open", true))
                 host?.launchAuth()
             }
-            "signInWithToken" -> onAuthTokenReceived(payload.str("token"))
+            "signInWithToken" -> onAuthTokenReceived(payload.str("token"), payload.str("refreshToken"))
             "signOut" -> scope.launch { handleSignOut() }
             "switchAccount" -> handleSwitchAccount(payload.i64("userId"))
             "removeAccount" -> handleRemoveAccount(payload.i64("userId"))
@@ -2204,6 +2280,11 @@ class AppBackend(private val prefs: Prefs) {
             }
             "deletePlaylist" -> { val pid = payload.i64("playlistId"); if (pid > 0) handleDeletePlaylist(pid) }
 
+            "loadLyrics" -> handleLoadLyrics(payload)
+            "nudgeLyrics" -> handleNudgeLyrics(payload.dbl("seconds", 0.0))
+            "retryLyrics" -> handleRetryLyrics()
+            "setLyricsFollow" -> { /* follow toggle is a UI preference */ }
+
             "updateSettings" -> handleUpdateSettings(payload)
             "reportUiContext" -> { /* no RPC in the Android build */ }
             "checkNetwork" -> checkNetworkNow()
@@ -2267,6 +2348,153 @@ class AppBackend(private val prefs: Prefs) {
                 if (action == "exitApp") runOnMain { /* handled by activity if needed */ }
             }
         }
+    }
+
+    // ------------------------------------------------------- Lyrics (LRCLIB)
+
+    private fun composeLyricsPayloadLocked(req: JSONObject, key: String): JSONObject {
+        val p = try {
+            JSONObject(lyricsBase.toString())
+        } catch (_: Exception) {
+            JSONObject().put("state", "idle")
+        }
+        p.put("trackId", req.optLong("trackId", 0L))
+        p.put("title", req.optString("title", ""))
+        p.put("artist", req.optString("artist", ""))
+        if (p.optString("state") == "synced") p.put("offset", lyricsOffsets[key] ?: 0.0)
+        return p
+    }
+
+    private fun handleLoadLyrics(payload: JSONObject) {
+        var title = payload.str("title")
+        var artist = payload.str("artist")
+        var url = payload.str("url")
+        var duration = payload.dbl("durationSec", 0.0)
+        var trackId = payload.i64("trackId")
+        if (title.isEmpty() || artist.isEmpty()) {
+            val at = activeTrack ?: return
+            if (title.isEmpty()) title = at.title
+            if (artist.isEmpty()) artist = at.artistName
+            if (url.isEmpty()) url = at.permalinkUrl
+            if (trackId == 0L) trackId = at.id
+            if (!(duration > 0.0)) duration = at.durationMs / 1000.0
+        }
+        if (title.isEmpty()) return
+        val key = if (url.isNotEmpty()) url else "$artist\n$title"
+        val req = JSONObject()
+            .put("trackId", trackId)
+            .put("title", title)
+            .put("artist", artist)
+            .put("url", url)
+            .put("durationSec", duration)
+        var out = JSONObject()
+        var ticket = 0L
+        var needFetch = false
+        synchronized(lyricsLock) {
+            lyricsRequest = req
+            lyricsKey = key
+            ticket = lyricsGen.incrementAndGet()
+            val cached = lyricsCache[key]
+            if (cached != null) {
+                lyricsBase = cached
+            } else {
+                lyricsBase = JSONObject().put("state", "loading")
+                needFetch = true
+            }
+            out = composeLyricsPayloadLocked(req, key)
+        }
+        emit("lyricsUpdated", out)
+        if (needFetch) {
+            scope.launch { fetchLyrics(req, key, ticket) }
+        }
+    }
+
+    private fun handleNudgeLyrics(seconds: Double) {
+        if (!seconds.isFinite()) return
+        var out: JSONObject? = null
+        synchronized(lyricsLock) {
+            val req = lyricsRequest ?: return
+            if (lyricsBase.optString("state") != "synced" || lyricsKey.isEmpty()) return
+            val cur = lyricsOffsets[lyricsKey] ?: 0.0
+            val next = Math.round((cur + seconds).coerceIn(-30.0, 30.0) * 10.0) / 10.0
+            lyricsOffsets[lyricsKey] = next
+            out = composeLyricsPayloadLocked(req, lyricsKey)
+        }
+        out?.let { emit("lyricsUpdated", it) }
+    }
+
+    private fun handleRetryLyrics() {
+        var reqOut: JSONObject? = null
+        var keyOut = ""
+        var out: JSONObject? = null
+        var ticket = 0L
+        synchronized(lyricsLock) {
+            val req = lyricsRequest ?: return
+            val key = lyricsKey
+            if (key.isEmpty()) return
+            lyricsCache.remove(key)
+            lyricsBase = JSONObject().put("state", "loading")
+            ticket = lyricsGen.incrementAndGet()
+            reqOut = req
+            keyOut = key
+            out = composeLyricsPayloadLocked(req, key)
+        }
+        emit("lyricsUpdated", out ?: return)
+        val r = reqOut ?: return
+        val k = keyOut
+        scope.launch { fetchLyrics(r, k, ticket) }
+    }
+
+    private fun fetchLyrics(req: JSONObject, key: String, ticket: Long) {
+        val base = try {
+            val look = Lyrics.lookUpLyrics(req.str("title"), req.str("artist"), req.dbl("durationSec", 0.0)) { url ->
+                try {
+                    val request = Request.Builder().url(url)
+                        .header("User-Agent", "aswain/0.0.4 (https://github.com/0kVoid/aswain)")
+                        .header("Accept", "application/json")
+                        .build()
+                    lyricsHttp.newCall(request).execute().use { resp ->
+                        Pair(resp.code, resp.body?.string() ?: "")
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val rec = look.record
+            if (rec == null) {
+                val q = look.searched
+                JSONObject()
+                    .put("state", "none")
+                    .put(
+                        "searched",
+                        JSONObject()
+                            .put("artist", q?.artist ?: req.str("artist"))
+                            .put("track", q?.track ?: req.str("title"))
+                    )
+            } else {
+                val st = Lyrics.buildState(rec, look.synced)
+                if (st.optString("state") == "none") {
+                    st.put("searched", JSONObject().put("artist", req.str("artist")).put("track", req.str("title")))
+                }
+                st
+            }
+        } catch (_: Exception) {
+            JSONObject().put("state", "error")
+        }
+        var out: JSONObject? = null
+        synchronized(lyricsLock) {
+            if (base.optString("state") != "error") {
+                lyricsCache[key] = JSONObject(base.toString())
+            }
+            if (ticket == lyricsGen.get() && key == lyricsKey) {
+                val cur = lyricsRequest
+                if (cur != null) {
+                    lyricsBase = base
+                    out = composeLyricsPayloadLocked(cur, key)
+                }
+            }
+        }
+        out?.let { emit("lyricsUpdated", it) }
     }
 
     // ------------------------------------------------------- Queue edit handlers

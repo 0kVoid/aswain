@@ -197,6 +197,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR pCmd
             },
             [&host](const our::platform::CustomHotkeyBindings& bindings) {
                 host.setCustomHotkeys(bindings);
+            },
+            [&host](std::string_view token, std::string_view refreshToken) {
+                host.updateAuthCookies(token, refreshToken);
             });
 
         if (host.createAndShow(hInstance, nCmdShow)) {

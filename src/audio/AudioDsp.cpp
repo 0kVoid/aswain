@@ -429,7 +429,7 @@ void AudioDsp::computeSpectrum(std::array<float, kSpectrumBins>& outBars) {
                         0.5 - 0.5 * std::cos((2.0 * kPi * static_cast<double>(i)) /
                                              static_cast<double>(kSpectrumWindowSize - 1)));
                 }
-                constexpr double kMinFreq = 42.0;
+                constexpr double kMinFreq = 20.0;
                 constexpr double kMaxFreq = 15500.0;
                 const double freqRatio = kMaxFreq / kMinFreq;
                 for (size_t b = 0; b < kSpectrumBins; ++b) {

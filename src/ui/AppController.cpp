@@ -1,6 +1,8 @@
 #include "ui/AppController.hpp"
 
 #include "core/JsonModels.hpp"
+#include "lyrics/Lyrics.hpp"
+#include "soundcloud/HttpClient.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -146,6 +148,9 @@ AppController::AppController()
       audio_(scClient_.httpMut()),
       settings_(settingsStore_.load()) {
     cache_.setMaxBytes(static_cast<uint64_t>(settings_.cacheMaxMb) * 1024ULL * 1024ULL);
+    scClient_.setAuthRefreshedCallback([this](const std::string& token, const std::string& refresh) {
+        handleAuthRefreshed(token, refresh);
+    });
 
     sessionStartEpochSec_ = std::chrono::duration_cast<std::chrono::seconds>(
                                 std::chrono::system_clock::now().time_since_epoch())
@@ -223,6 +228,7 @@ AppController::AppController()
 }
 
 AppController::~AppController() {
+    scClient_.setAuthRefreshedCallback({});
     persistQueueState();
     persistPlaybackState();
     shuttingDown_.store(true);
@@ -252,7 +258,8 @@ void AppController::setCallbacks(
     BrowserApiFn browserApi,
     WindowCmdFn windowCmd,
     CopyTextFn copyText,
-    CustomHotkeysFn customHotkeys) {
+    CustomHotkeysFn customHotkeys,
+    UpdateAuthCookiesFn updateAuthCookies) {
     std::scoped_lock lock(cbMutex_);
     emitEnvelope_ = std::move(emitEnvelope);
     openAuth_ = std::move(openAuth);
@@ -265,6 +272,7 @@ void AppController::setCallbacks(
     windowCmd_ = std::move(windowCmd);
     copyText_ = std::move(copyText);
     customHotkeys_ = std::move(customHotkeys);
+    updateAuthCookies_ = std::move(updateAuthCookies);
 }
 
 core::AppSettings AppController::settings() const {
@@ -1264,6 +1272,14 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         const bool sharp = payload.value("sharpCut", false);
         audio_.djSetCrossfader(cf, sharp);
 #endif
+    } else if (action == "loadLyrics") {
+        handleLoadLyrics(payload);
+    } else if (action == "nudgeLyrics") {
+        handleNudgeLyrics(payload.value("seconds", 0.0));
+    } else if (action == "retryLyrics") {
+        handleRetryLyrics();
+    } else if (action == "setLyricsFollow") {
+        handleSetLyricsFollow(payload.value("follow", true));
     } else if (action == "winMinimize" || action == "winToggleMaximize" ||
                action == "winClose" || action == "winStartDrag" ||
                action == "winResizeTop" || action == "toggleMiniMode" ||
@@ -1277,12 +1293,162 @@ void AppController::handleWebMessage(std::string_view rawJson) {
     }
 }
 
-void AppController::onAuthSuccess(const std::string& oauthToken, const std::string& clientId) {
+nlohmann::json AppController::composeLyricsPayloadLocked(const LyricsRequest& req, const std::string& key) const {
+    nlohmann::json p = lyricsBase_.is_object() ? lyricsBase_ : nlohmann::json{{"state", "idle"}};
+    p["trackId"] = req.trackId;
+    p["title"] = req.title;
+    p["artist"] = req.artist;
+    if (p.value("state", "") == "synced") {
+        auto it = lyricsOffsets_.find(key);
+        p["offset"] = it != lyricsOffsets_.end() ? it->second : 0.0;
+    }
+    return p;
+}
+
+void AppController::handleLoadLyrics(const nlohmann::json& payload) {
+    LyricsRequest req;
+    req.trackId = payload.value("trackId", int64_t{0});
+    req.title = payload.value("title", "");
+    req.artist = payload.value("artist", "");
+    req.url = payload.value("url", "");
+    req.durationSec = payload.value("durationSec", 0.0);
+    if (req.title.empty() || req.artist.empty()) {
+        std::scoped_lock lock(activeTrackMutex_);
+        if (!activeTrack_) return;
+        if (req.title.empty()) req.title = activeTrack_->title;
+        if (req.artist.empty()) req.artist = activeTrack_->artistName;
+        if (req.url.empty()) req.url = activeTrack_->permalinkUrl;
+        if (req.trackId == 0) req.trackId = activeTrack_->id;
+        if (!(req.durationSec > 0.0)) req.durationSec = static_cast<double>(activeTrack_->durationMs) / 1000.0;
+    }
+    if (req.title.empty()) return;
+    const std::string key = !req.url.empty() ? req.url : (req.artist + "\n" + req.title);
+
+    nlohmann::json outPayload;
+    uint64_t ticket = 0;
+    bool needFetch = false;
+    {
+        std::scoped_lock lock(lyricsMutex_);
+        lyricsRequest_ = req;
+        lyricsKey_ = key;
+        ticket = ++lyricsGeneration_;
+        auto it = lyricsCache_.find(key);
+        if (it != lyricsCache_.end()) {
+            lyricsBase_ = it->second;
+        } else {
+            lyricsBase_ = nlohmann::json{{"state", "loading"}};
+            needFetch = true;
+        }
+        outPayload = composeLyricsPayloadLocked(req, key);
+    }
+    emit("lyricsUpdated", outPayload);
+    if (needFetch) {
+        postTask([this, req, key, ticket]() { fetchLyrics(req, key, ticket); });
+    }
+}
+
+void AppController::handleNudgeLyrics(double seconds) {
+    if (!std::isfinite(seconds)) return;
+    nlohmann::json outPayload;
+    bool ok = false;
+    {
+        std::scoped_lock lock(lyricsMutex_);
+        if (!lyricsRequest_ || !lyricsBase_.is_object() || lyricsBase_.value("state", "") != "synced" ||
+            lyricsKey_.empty()) {
+            return;
+        }
+        const double cur = lyricsOffsets_.count(lyricsKey_) ? lyricsOffsets_[lyricsKey_] : 0.0;
+        double next = std::clamp(cur + seconds, -30.0, 30.0);
+        next = std::round(next * 10.0) / 10.0;
+        lyricsOffsets_[lyricsKey_] = next;
+        outPayload = composeLyricsPayloadLocked(*lyricsRequest_, lyricsKey_);
+        ok = true;
+    }
+    if (ok) emit("lyricsUpdated", outPayload);
+}
+
+void AppController::handleRetryLyrics() {
+    LyricsRequest req;
+    std::string key;
+    nlohmann::json outPayload;
+    uint64_t ticket = 0;
+    {
+        std::scoped_lock lock(lyricsMutex_);
+        if (!lyricsRequest_) return;
+        req = *lyricsRequest_;
+        key = lyricsKey_;
+        if (key.empty()) return;
+        lyricsCache_.erase(key);
+        lyricsBase_ = nlohmann::json{{"state", "loading"}};
+        ticket = ++lyricsGeneration_;
+        outPayload = composeLyricsPayloadLocked(req, key);
+    }
+    emit("lyricsUpdated", outPayload);
+    postTask([this, req, key, ticket]() { fetchLyrics(req, key, ticket); });
+}
+
+void AppController::handleSetLyricsFollow(bool follow) {
+    std::scoped_lock lock(lyricsMutex_);
+    lyricsFollow_ = follow;
+}
+
+void AppController::fetchLyrics(LyricsRequest req, std::string key, uint64_t ticket) {
+    const std::string userAgent = "aswain/0.0.4 (https://github.com/0kVoid/aswain)";
+    nlohmann::json base;
+    try {
+        soundcloud::HttpClient http;
+        auto fetch = [&http, &userAgent](const std::string& url, int& status, std::string& body) -> bool {
+            const auto res = http.get(url, {{"User-Agent", userAgent}, {"Accept", "application/json"}});
+            if (!res.error.empty() || res.statusCode <= 0) return false;
+            status = res.statusCode;
+            body = res.body;
+            return true;
+        };
+        const auto look = lyrics::lookUpLyrics(req.title, req.artist, req.durationSec, fetch);
+        if (!look.record) {
+            const std::string sa = look.hasSearched ? look.searched.artist : req.artist;
+            const std::string st = look.hasSearched ? look.searched.track : req.title;
+            base = nlohmann::json{{"state", "none"}, {"searched", {{"artist", sa}, {"track", st}}}};
+        } else {
+            base = lyrics::buildState(*look.record, look.synced);
+            if (base.value("state", "") == "none") {
+                base["searched"] = {{"artist", req.artist}, {"track", req.title}};
+            }
+        }
+    } catch (...) {
+        base = nlohmann::json{{"state", "error"}};
+    }
+    if (shuttingDown_.load()) return;
+
+    nlohmann::json outPayload;
+    bool emitNow = false;
+    {
+        std::scoped_lock lock(lyricsMutex_);
+        if (base.value("state", "") != "error") {
+            auto [it, inserted] = lyricsCache_.insert_or_assign(key, base);
+            (void)it;
+            if (inserted) lyricsCacheOrder_.push_back(key);
+            while (lyricsCacheOrder_.size() > 200) {
+                const std::string old = lyricsCacheOrder_.front();
+                lyricsCacheOrder_.pop_front();
+                lyricsCache_.erase(old);
+            }
+        }
+        if (ticket == lyricsGeneration_ && key == lyricsKey_ && lyricsRequest_) {
+            lyricsBase_ = base;
+            outPayload = composeLyricsPayloadLocked(*lyricsRequest_, key);
+            emitNow = true;
+        }
+    }
+    if (emitNow) emit("lyricsUpdated", outPayload);
+}
+
+void AppController::onAuthSuccess(const std::string& oauthToken, const std::string& clientId, const std::string& refreshToken) {
     emit("authModalState", {{"open", false}});
     if (oauthToken.empty()) {
         return;
     }
-    scClient_.setSession(oauthToken, clientId);
+    scClient_.setSession(oauthToken, clientId, refreshToken);
     authRetryPending_.store(false);
     authRetryAttempt_.store(0);
     postTask([this]() {
@@ -1328,6 +1494,20 @@ void AppController::onAuthSuccess(const std::string& oauthToken, const std::stri
 
 void AppController::onAuthCancelled() {
     emit("authModalState", {{"open", false}});
+}
+
+void AppController::onProfileAuthCookies(const std::string& oauthToken, const std::string& refreshToken) {
+    profileCookiesChecked_.store(true);
+    bool adopted = false;
+    if (!refreshToken.empty()) {
+        adopted = scClient_.adoptRefreshToken(oauthToken, refreshToken);
+        if (adopted) {
+            emitAccountsState();
+        }
+    }
+    if (bootstrapDone_.load() && scClient_.hasAuthToken() && !authVerifyBusy_.exchange(true)) {
+        postTask([this]() { verifySavedSession(); });
+    }
 }
 
 void AppController::onMediaAction(platform::MediaAction action) {
@@ -1523,7 +1703,12 @@ void AppController::handleBootstrap() {
     postTask([this]() { (void)bypassProxy_.runConnectivityCheck(); });
     handleDiscover(false);
 
-    if (scClient_.hasAuthToken() && !authVerifyBusy_.exchange(true)) {
+    bootstrapDone_.store(true);
+    // Older sessions stored only the access token. Wait briefly for the
+    // profile-cookie reader to hand over any refresh token before verifying.
+    const bool waitingForProfileCookies =
+        scClient_.hasAuthToken() && scClient_.refreshToken().empty() && !profileCookiesChecked_.load();
+    if (scClient_.hasAuthToken() && !waitingForProfileCookies && !authVerifyBusy_.exchange(true)) {
         verifySavedSession();
     }
     if (scClient_.isTasteRefreshDue(soundcloud::SoundCloudClient::kTasteRefreshIntervalSec)) {
@@ -1696,10 +1881,23 @@ void AppController::syncCurrentAccountToStore(const core::User& user) {
     acc.permalinkUrl = user.permalinkUrl;
     acc.oauthToken = scClient_.oauthToken();
     acc.clientId = scClient_.clientId();
+    acc.refreshToken = scClient_.refreshToken();
     acc.lastUsedSec = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     (void)sessionStore_.upsertAccount(acc);
     emitAccountsState();
+}
+
+void AppController::handleAuthRefreshed(const std::string& oauthToken, const std::string& refreshToken) {
+    emitAccountsState();
+    UpdateAuthCookiesFn fn;
+    {
+        std::scoped_lock lock(cbMutex_);
+        fn = updateAuthCookies_;
+    }
+    if (fn) {
+        fn(oauthToken, refreshToken);
+    }
 }
 
 void AppController::handleAddAccount() {
@@ -1741,7 +1939,7 @@ void AppController::handleSwitchAccount(int64_t userId) {
         waveRecentHistory_.clear();
     }
 
-    scClient_.setSession(target->oauthToken, target->clientId);
+    scClient_.setSession(target->oauthToken, target->clientId, target->refreshToken);
     authRetryPending_.store(false);
     authRetryAttempt_.store(0);
     std::string err;
@@ -1750,11 +1948,14 @@ void AppController::handleSwitchAccount(int64_t userId) {
         authRetryPending_.store(false);
         authRetryAttempt_.store(0);
         ClearCookiesFn clearFn;
+        UpdateAuthCookiesFn updateFn;
         {
             std::scoped_lock lock(cbMutex_);
             clearFn = clearCookies_;
+            updateFn = updateAuthCookies_;
         }
         if (clearFn) clearFn();
+        if (updateFn) updateFn(scClient_.oauthToken(), scClient_.refreshToken());
         {
             std::scoped_lock lock(userMutex_);
             currentUser_ = me;
@@ -1800,6 +2001,22 @@ void AppController::handleRemoveAccount(int64_t userId) {
                 handleSwitchAccount(remaining.front().userId);
                 return;
             }
+            authRetryPending_.store(false);
+            authRetryAttempt_.store(0);
+            scClient_.clearSession();
+            {
+                std::scoped_lock lock(userMutex_);
+                currentUser_.reset();
+            }
+            ClearCookiesFn clearFn;
+            {
+                std::scoped_lock lock(cbMutex_);
+                clearFn = clearCookies_;
+            }
+            if (clearFn) clearFn();
+            emitAuthState();
+            handleDiscover(true);
+            return;
         }
         emitAccountsState();
     }

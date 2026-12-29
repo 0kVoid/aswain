@@ -494,6 +494,15 @@
       dspCrossfadeLabel: "Crossfade",
       dspNormLabel: "Авто-громкость",
       spectrumTitle: "Аудиоспектр",
+      lyricsTitle: "Текст песни",
+      lyricsLoading: "Ищем текст…",
+      lyricsInstrumental: "Инструментал — без слов",
+      lyricsNotFound: "Текст не найден",
+      lyricsError: "Не удалось загрузить текст",
+      lyricsRetry: "Повторить",
+      lyricsFollow: "Следовать",
+      lyricsSearched: "Искали",
+      lyricsSource: "Текст: LRCLIB",
       crossfadeOff: "Выкл",
       crossfadeSec: "с",
       normalizeSetting: "Авто-громкость (нормализация)",
@@ -804,6 +813,15 @@
       dspCrossfadeLabel: "Crossfade",
       dspNormLabel: "Auto-level",
       spectrumTitle: "Studio spectrum",
+      lyricsTitle: "Lyrics",
+      lyricsLoading: "Looking up lyrics…",
+      lyricsInstrumental: "Instrumental — no lyrics",
+      lyricsNotFound: "Lyrics not found",
+      lyricsError: "Couldn't load lyrics",
+      lyricsRetry: "Retry",
+      lyricsFollow: "Follow",
+      lyricsSearched: "Searched",
+      lyricsSource: "Lyrics: LRCLIB",
       navGroupDiscover: "Discover",
       navGroupLibrary: "Library",
       sidebarToggleTip: "Collapse or expand sidebar",
@@ -1122,7 +1140,14 @@
     spectrumPeaks: new Array(64).fill(0),
     spectrumCount: 24,
     spectrumRafId: 0,
+    lyrics: { trackId: 0, state: "idle", title: "", artist: "", lines: [], match: null, offset: 0, searched: null },
+    lyricsFollow: true,
+    lyricsActiveIdx: -2,
   };
+
+  try {
+    state.lyricsFollow = window.localStorage.getItem("aswain_lyrics_follow") !== "0";
+  } catch (_) {}
 
   const t = (key) => (I18N[state.lang] && I18N[state.lang][key]) || I18N.ru[key] || key;
 
@@ -3556,6 +3581,7 @@
       const commentCountLabel = tr.commentCount > 0 ? tr.commentCount : comments.length;
       const tab = state.nowTab === "comments" ? "comments" : "related";
       const curPosMs = Math.max(0, Math.round((state.progress.positionSec || 0) * 1000));
+      requestLyrics(tr);
 
       html += `
         <div class="now-stage">
@@ -3609,23 +3635,9 @@
 
           <div class="now-main-col">
             <section class="now-spectrum-panel">
-              <div class="section-head">
-                <div class="section-head-left">
-                  <h2 class="section-title">${escapeHtml(t("spectrumTitle"))}</h2>
-                  <span class="section-meta" id="nowSpectrumBandBadge">${state.spectrumCount || 24}-band</span>
-                </div>
-                <button class="spectrum-chain-btn ${isDspModified() ? "active" : ""}" id="nowSpectrumChainBtn" type="button">${escapeHtml(getDspChainSummary())}</button>
-              </div>
               <div class="spectrum-stage">
-                <canvas id="nowSpectrumCanvas" height="132"></canvas>
-                <div class="spectrum-axis">
-                  <span>42 Hz</span>
-                  <span>125 Hz</span>
-                  <span>500 Hz</span>
-                  <span>2 kHz</span>
-                  <span>8 kHz</span>
-                  <span>16 kHz</span>
-                </div>
+                <button class="spectrum-chain-btn spectrum-chain-icon ${isDspModified() ? "active" : ""}" id="nowSpectrumChainBtn" type="button" title="${escapeHtml(t("dspTitle"))}" aria-label="${escapeHtml(t("dspTitle"))}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="8" cy="18" r="2" fill="currentColor" stroke="none"/></svg></button>
+                <canvas id="nowSpectrumCanvas" height="196"></canvas>
                 ${pinnedComments.length > 0 ? `
                 <div class="comment-timeline-pins" id="nowCommentPins">
                   ${pinnedComments.map((c) => {
@@ -3635,6 +3647,8 @@
                 </div>` : ""}
               </div>
             </section>
+
+            ${renderLyricsPanelHtml()}
 
             ${(descText || tags.length > 0) ? `
             <section class="now-desc-panel">
@@ -3861,6 +3875,9 @@
         });
       }
       drawSpectrum();
+      scheduleSpectrumDraw();
+      bindLyricsPanel();
+      updateLyricsHighlight(true, true);
       bindTrackListEvents(document.getElementById("nowRelatedList"), state.related.tracks);
       return;
     }
@@ -5382,6 +5399,494 @@
   let specSizeCache = { canvas: null, w: 0, h: 0, dirty: true };
   window.addEventListener("resize", () => { specSizeCache.dirty = true; });
 
+  // Cosmic spectrum scene: the 20-40 Hz band drives a rocket, the higher bands drive a
+  // squadron of aliens chasing behind it through a slowly scrolling starfield.
+  const COSMIC_SPEC = {
+    stars: [],
+    alienCount: 9,
+    alienEnergy: new Array(9).fill(0),
+    rocketEnergy: 0,
+    scrollPx: 0,
+    time: 0,
+    lastNow: 0,
+    bg: null,
+    bgW: 0,
+    bgH: 0,
+    bgDpr: 0,
+  };
+  const COSMIC_ALIEN_PALETTE = [
+    { main: [125, 255, 181], dark: [12, 102, 68], light: [236, 255, 245] },
+    { main: [125, 232, 255], dark: [10, 84, 122], light: [232, 251, 255] },
+    { main: [198, 164, 255], dark: [64, 36, 140], light: [245, 237, 255] },
+    { main: [255, 155, 210], dark: [124, 26, 90], light: [255, 240, 249] },
+    { main: [157, 255, 216], dark: [12, 98, 92], light: [237, 255, 250] },
+  ];
+
+  function cosmicRgb(c, a = 1) {
+    return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`;
+  }
+
+  function cosmicMix(a, b, t) {
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
+  }
+
+  function initCosmicStars() {
+    if (COSMIC_SPEC.stars.length) return;
+    let seed = 20260214;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 120; i++) {
+      const tintR = rnd();
+      COSMIC_SPEC.stars.push({
+        x: rnd(),
+        y: rnd(),
+        depth: 0.22 + rnd() * 0.9,
+        size: 0.45 + rnd() * 1.5,
+        phase: rnd() * Math.PI * 2,
+        speed: 0.7 + rnd() * 1.2,
+        tint: tintR < 0.16 ? "warm" : (tintR < 0.42 ? "cool" : "white"),
+      });
+    }
+  }
+
+  function buildCosmicBg(w, h, dpr) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w * dpr));
+    c.height = Math.max(1, Math.round(h * dpr));
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const base = g.createLinearGradient(0, 0, w, h);
+    base.addColorStop(0, "#050611");
+    base.addColorStop(0.48, "#080a1d");
+    base.addColorStop(1, "#03040a");
+    g.fillStyle = base;
+    g.fillRect(0, 0, w, h);
+
+    const bloom = (cx, cy, r, stops) => {
+      const rg = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+      stops.forEach(([off, col]) => rg.addColorStop(off, col));
+      g.fillStyle = rg;
+      g.fillRect(0, 0, w, h);
+    };
+    const span = Math.max(w, h);
+    bloom(w * 0.78, h * 0.20, span * 0.52, [
+      [0, "rgba(96, 56, 255, 0.30)"],
+      [0.45, "rgba(58, 32, 150, 0.11)"],
+      [1, "rgba(0, 0, 0, 0)"],
+    ]);
+    bloom(w * 0.14, h * 0.86, span * 0.50, [
+      [0, "rgba(0, 172, 214, 0.20)"],
+      [0.5, "rgba(0, 90, 130, 0.06)"],
+      [1, "rgba(0, 0, 0, 0)"],
+    ]);
+    bloom(w * 0.50, h * 0.62, span * 0.34, [
+      [0, "rgba(255, 96, 20, 0.10)"],
+      [1, "rgba(0, 0, 0, 0)"],
+    ]);
+
+    // Faint orbital arcs around the flight path
+    g.lineWidth = 1;
+    g.strokeStyle = "rgba(150, 180, 255, 0.085)";
+    g.beginPath();
+    g.ellipse(w * 0.64, h * 0.52, w * 0.40, h * 0.52, -0.10, 0, Math.PI * 2);
+    g.stroke();
+    g.strokeStyle = "rgba(150, 180, 255, 0.05)";
+    g.beginPath();
+    g.ellipse(w * 0.64, h * 0.52, w * 0.29, h * 0.38, -0.10, 0, Math.PI * 2);
+    g.stroke();
+
+    // Distant ringed planet
+    const px = w * 0.90, py = h * 0.23, pr = Math.max(10, Math.min(22, h * 0.105));
+    const pg = g.createRadialGradient(px - pr * 0.35, py - pr * 0.38, pr * 0.08, px, py, pr);
+    pg.addColorStop(0, "rgba(216, 198, 255, 0.92)");
+    pg.addColorStop(0.55, "rgba(122, 92, 220, 0.74)");
+    pg.addColorStop(1, "rgba(36, 22, 82, 0.55)");
+    g.fillStyle = pg;
+    g.beginPath();
+    g.arc(px, py, pr, 0, Math.PI * 2);
+    g.fill();
+    g.save();
+    g.translate(px, py);
+    g.rotate(-0.36);
+    g.strokeStyle = "rgba(170, 210, 255, 0.45)";
+    g.lineWidth = Math.max(1.2, pr * 0.14);
+    g.beginPath();
+    g.ellipse(0, 0, pr * 1.78, pr * 0.48, 0, 0, Math.PI * 2);
+    g.stroke();
+    g.strokeStyle = "rgba(255, 190, 130, 0.24)";
+    g.lineWidth = Math.max(0.8, pr * 0.07);
+    g.beginPath();
+    g.ellipse(0, 0, pr * 2.06, pr * 0.58, 0, 0, Math.PI * 2);
+    g.stroke();
+    g.restore();
+
+    const floor = g.createLinearGradient(0, h * 0.68, 0, h);
+    floor.addColorStop(0, "rgba(0, 0, 0, 0)");
+    floor.addColorStop(1, "rgba(2, 4, 10, 0.72)");
+    g.fillStyle = floor;
+    g.fillRect(0, 0, w, h);
+
+    const vig = g.createRadialGradient(w * 0.55, h * 0.5, Math.min(w, h) * 0.24, w * 0.55, h * 0.5, Math.max(w, h) * 0.74);
+    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vig.addColorStop(1, "rgba(0, 0, 0, 0.5)");
+    g.fillStyle = vig;
+    g.fillRect(0, 0, w, h);
+    return c;
+  }
+
+  function drawCosmicSpark(ctx, x, y, r, a, col) {
+    ctx.save();
+    ctx.fillStyle = cosmicRgb(col, a);
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const ang = (Math.PI / 4) * i;
+      const rr = i % 2 === 0 ? r * 2 : r * 0.55;
+      const px = x + Math.cos(ang) * rr;
+      const py = y + Math.sin(ang) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCosmicAlien(ctx, x, y, scale, energy, time, pal, seed) {
+    const bob = Math.sin(time * (1.5 + (seed % 5) * 0.13) + seed * 1.9) * (1.6 + energy * 3.4);
+    const tilt = Math.sin(time * 2.0 + seed * 0.8) * (0.05 + 0.09 * energy);
+    const alive = 0.24 + 0.76 * energy;
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.rotate(tilt);
+    ctx.scale(scale, scale);
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const auraR = 15 + 15 * energy;
+    const aura = ctx.createRadialGradient(0, 0, 0.5, 0, 0, auraR);
+    aura.addColorStop(0, cosmicRgb(pal.main, 0.30 * alive));
+    aura.addColorStop(0.55, cosmicRgb(pal.main, 0.10 * alive));
+    aura.addColorStop(1, cosmicRgb(pal.main, 0));
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const jet = 7 + 20 * energy;
+    const jg = ctx.createLinearGradient(-7, 0, -7 - jet, 0);
+    jg.addColorStop(0, cosmicRgb(pal.light, 0.75 * alive));
+    jg.addColorStop(0.35, cosmicRgb(pal.main, 0.55 * alive));
+    jg.addColorStop(1, cosmicRgb(pal.main, 0));
+    ctx.fillStyle = jg;
+    ctx.beginPath();
+    ctx.moveTo(-7.2, -3.2);
+    ctx.quadraticCurveTo(-7.2 - jet * 0.55, -2.4 + Math.sin(time * 24 + seed) * 0.8, -7.2 - jet, Math.sin(time * 21 + seed) * 1.2);
+    ctx.quadraticCurveTo(-7.2 - jet * 0.55, 2.4 + Math.sin(time * 23 + seed * 2) * 0.8, -7.2, 3.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    const sway = Math.sin(time * 3.2 + seed * 1.7) * (0.7 + 1.3 * energy);
+    ctx.strokeStyle = cosmicRgb(pal.main, 0.55 + 0.4 * energy);
+    ctx.lineWidth = 1.35;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-3.6, -8.2);
+    ctx.quadraticCurveTo(-5.8 + sway * 0.25, -12.2, -6.0 + sway, -15.2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(3.6, -8.2);
+    ctx.quadraticCurveTo(5.8 + sway * 0.25, -12.2, 6.0 + sway, -15.2);
+    ctx.stroke();
+    ctx.fillStyle = cosmicRgb(pal.light, 0.55 + 0.45 * energy);
+    ctx.beginPath();
+    ctx.arc(-6.0 + sway, -15.2, 1.55 + 0.35 * energy, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(6.0 + sway, -15.2, 1.55 + 0.35 * energy, 0, Math.PI * 2);
+    ctx.fill();
+
+    const hy = 0.6;
+    const hg = ctx.createLinearGradient(0, -11, 0, 11);
+    hg.addColorStop(0, cosmicRgb(pal.light, 1));
+    hg.addColorStop(0.34, cosmicRgb(pal.main, 1));
+    hg.addColorStop(0.82, cosmicRgb(pal.dark, 1));
+    hg.addColorStop(1, cosmicRgb(cosmicMix(pal.dark, [0, 0, 0], 0.35), 1));
+    ctx.globalAlpha = alive;
+    ctx.fillStyle = hg;
+    ctx.beginPath();
+    ctx.moveTo(0, hy - 10.8);
+    ctx.bezierCurveTo(6.4, hy - 10.8, 9.6, hy - 6.0, 9.4, hy - 0.4);
+    ctx.bezierCurveTo(9.2, hy + 5.4, 5.2, hy + 10.6, 0, hy + 10.6);
+    ctx.bezierCurveTo(-5.2, hy + 10.6, -9.2, hy + 5.4, -9.4, hy - 0.4);
+    ctx.bezierCurveTo(-9.6, hy - 6.0, -6.4, hy - 10.8, 0, hy - 10.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = cosmicRgb(pal.light, 0.35);
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.fillStyle = cosmicRgb([255, 255, 255], 0.22 * alive);
+    ctx.beginPath();
+    ctx.ellipse(-2.4, hy - 6.8, 3.4, 1.6, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    const eyeR = 1 + energy * 0.12;
+    ctx.fillStyle = "#050912";
+    ctx.save();
+    ctx.translate(-3.7, hy - 0.4);
+    ctx.rotate(0.42);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 2.5 * eyeR, 3.9 * eyeR, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(3.7, hy - 0.4);
+    ctx.rotate(-0.42);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 2.5 * eyeR, 3.9 * eyeR, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = `rgba(255,255,255,${0.45 + 0.5 * energy})`;
+    ctx.beginPath();
+    ctx.arc(-4.5, hy - 2.0, 0.85 + 0.25 * energy, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(2.9, hy - 2.0, 0.85 + 0.25 * energy, 0, Math.PI * 2);
+    ctx.fill();
+    if (energy > 0.52) {
+      ctx.fillStyle = `rgba(4, 10, 18, ${0.35 + 0.35 * energy})`;
+      ctx.beginPath();
+      ctx.ellipse(0, hy + 6.4, 1.4 + 0.5 * energy, 1.1 + 0.7 * energy, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = "rgba(4, 10, 18, 0.42)";
+      ctx.lineWidth = 1;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-2.0, hy + 6.3);
+      ctx.quadraticCurveTo(0, hy + 7.2, 2.0, hy + 6.3);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    if (energy > 0.35) {
+      for (let s = 0; s < 3; s++) {
+        const ang = time * (0.8 + s * 0.3) + seed + s * 2.1;
+        const sr = 14 + s * 4 + energy * 4;
+        const sx = Math.cos(ang) * sr;
+        const sy = Math.sin(ang * 1.2 + s) * sr * 0.62;
+        const sa = Math.max(0, Math.min(1, (energy - 0.3) * (0.55 + 0.45 * Math.sin(time * 6 + s * 1.7 + seed))));
+        if (sa > 0.04) drawCosmicSpark(ctx, sx, sy, 1.6 + s * 0.5, sa, pal.light);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawCosmicRocket(ctx, x, y, scale, energy, time) {
+    const ac = getAccentRgb();
+    const accent = [ac.r, ac.g, ac.b];
+    const accentLight = cosmicMix(accent, [255, 255, 255], 0.42);
+    const accentDark = cosmicMix(accent, [10, 8, 24], 0.52);
+    const flick = 0.86 + 0.10 * Math.sin(time * 29) + 0.07 * Math.sin(time * 43 + 1.4);
+    const thrust = (0.26 + 0.74 * energy) * flick;
+    const bob = Math.sin(time * 2.05) * (1.2 + energy * 1.5);
+    const jitter = energy > 0.2 ? Math.sin(time * 39) * 0.8 * energy : 0;
+
+    ctx.save();
+    ctx.translate(x + energy * 5, y + bob + jitter);
+    ctx.rotate(-0.11 + Math.sin(time * 1.55) * 0.02 + (energy - 0.3) * 0.045);
+    ctx.scale(scale, scale);
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const auraR = 46 + 42 * energy;
+    const aura = ctx.createRadialGradient(-28, 0, 1, -28, 0, auraR);
+    aura.addColorStop(0, cosmicRgb([170, 225, 255], 0.34 + 0.32 * energy));
+    aura.addColorStop(0.42, cosmicRgb(accentLight, 0.18 + 0.26 * energy));
+    aura.addColorStop(1, cosmicRgb(accent, 0));
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(-28, 0, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const flameLen = 22 + 62 * thrust;
+    const sway = Math.sin(time * 27) * (1.4 + 1.8 * thrust);
+    const outer = ctx.createLinearGradient(-23, 0, -23 - flameLen, 0);
+    outer.addColorStop(0, "rgba(255, 245, 225, 0.92)");
+    outer.addColorStop(0.24, cosmicRgb(accentLight, 0.86));
+    outer.addColorStop(0.58, cosmicRgb(accent, 0.42));
+    outer.addColorStop(1, cosmicRgb(accent, 0));
+    ctx.fillStyle = outer;
+    ctx.beginPath();
+    ctx.moveTo(-23, -8.6);
+    ctx.quadraticCurveTo(-23 - flameLen * 0.52, -8.2, -23 - flameLen, sway);
+    ctx.quadraticCurveTo(-23 - flameLen * 0.52, 8.2, -23, 8.6);
+    ctx.closePath();
+    ctx.fill();
+    const midLen = flameLen * 0.68;
+    const mid = ctx.createLinearGradient(-23, 0, -23 - midLen, 0);
+    mid.addColorStop(0, "rgba(255, 255, 255, 0.95)");
+    mid.addColorStop(0.3, "rgba(190, 235, 255, 0.8)");
+    mid.addColorStop(1, "rgba(120, 190, 255, 0)");
+    ctx.fillStyle = mid;
+    ctx.beginPath();
+    ctx.moveTo(-23, -4.6);
+    ctx.quadraticCurveTo(-23 - midLen * 0.55, -4.0, -23 - midLen, sway * 0.7);
+    ctx.quadraticCurveTo(-23 - midLen * 0.55, 4.0, -23, 4.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    const finGrad = ctx.createLinearGradient(-34, -18, -8, 6);
+    finGrad.addColorStop(0, cosmicRgb(accentLight, 1));
+    finGrad.addColorStop(0.5, cosmicRgb(accent, 1));
+    finGrad.addColorStop(1, cosmicRgb(accentDark, 1));
+    ctx.fillStyle = finGrad;
+    ctx.beginPath();
+    ctx.moveTo(-13, -9);
+    ctx.quadraticCurveTo(-22, -15, -32, -18);
+    ctx.quadraticCurveTo(-27, -10, -25, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-13, 9);
+    ctx.quadraticCurveTo(-22, 15, -32, 18);
+    ctx.quadraticCurveTo(-27, 10, -25, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = cosmicRgb(accentLight, 0.5);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-24, 0);
+    ctx.lineTo(-34, 0);
+    ctx.stroke();
+
+    const noz = ctx.createLinearGradient(-31, 0, -22, 0);
+    noz.addColorStop(0, "#20263b");
+    noz.addColorStop(0.5, "#7e8aa8");
+    noz.addColorStop(1, "#c8d2ea");
+    ctx.fillStyle = noz;
+    ctx.beginPath();
+    ctx.moveTo(-22, -6.4);
+    ctx.lineTo(-30, -7.6);
+    ctx.lineTo(-30, 7.6);
+    ctx.lineTo(-22, 6.4);
+    ctx.closePath();
+    ctx.fill();
+
+    const bodyPath = new Path2D();
+    bodyPath.moveTo(36, 0);
+    bodyPath.bezierCurveTo(25, -10.2, 5, -11.4, -12, -10.4);
+    bodyPath.quadraticCurveTo(-22, -9.2, -25, -6.8);
+    bodyPath.quadraticCurveTo(-28, 0, -25, 6.8);
+    bodyPath.quadraticCurveTo(-22, 9.2, -12, 10.4);
+    bodyPath.bezierCurveTo(5, 11.4, 25, 10.2, 36, 0);
+    bodyPath.closePath();
+
+    ctx.save();
+    ctx.shadowColor = cosmicRgb(accent, 0.45 + 0.25 * energy);
+    ctx.shadowBlur = 14 + 10 * energy;
+    const bodyGrad = ctx.createLinearGradient(0, -12, 0, 12);
+    bodyGrad.addColorStop(0, "#ffffff");
+    bodyGrad.addColorStop(0.26, "#e8eefb");
+    bodyGrad.addColorStop(0.55, "#aab7d3");
+    bodyGrad.addColorStop(0.82, "#5f6b89");
+    bodyGrad.addColorStop(1, "#2b3145");
+    ctx.fillStyle = bodyGrad;
+    ctx.fill(bodyPath);
+    ctx.restore();
+
+    ctx.save();
+    ctx.clip(bodyPath);
+    const noseGrad = ctx.createLinearGradient(15, 0, 37, 0);
+    noseGrad.addColorStop(0, cosmicRgb(accent, 0));
+    noseGrad.addColorStop(0.45, cosmicRgb(accent, 0.85));
+    noseGrad.addColorStop(0.8, cosmicRgb(accentLight, 0.98));
+    noseGrad.addColorStop(1, cosmicRgb(accentLight, 1));
+    ctx.fillStyle = noseGrad;
+    ctx.fillRect(14, -13, 24, 26);
+    const gloss = ctx.createLinearGradient(0, -11, 0, 0);
+    gloss.addColorStop(0, "rgba(255,255,255,0.62)");
+    gloss.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = gloss;
+    ctx.fillRect(-24, -12, 58, 8);
+    ctx.strokeStyle = "rgba(20, 24, 44, 0.28)";
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(15, -11);
+    ctx.lineTo(15, 11);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+    ctx.lineWidth = 0.9;
+    ctx.stroke(bodyPath);
+
+    const wcx = 9.5, wcy = -0.6, wr = 5.5;
+    const glass = ctx.createRadialGradient(wcx - 1.6, wcy - 2.0, 0.4, wcx, wcy, wr);
+    glass.addColorStop(0, "#f2fdff");
+    glass.addColorStop(0.32, "#8fe6ff");
+    glass.addColorStop(0.72, "#1d7fd6");
+    glass.addColorStop(1, "#0a2f6b");
+    ctx.fillStyle = glass;
+    ctx.beginPath();
+    ctx.arc(wcx, wcy, wr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(230, 245, 255, 0.75)";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(16, 26, 58, 0.55)";
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.arc(wcx, wcy, wr + 1.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.beginPath();
+    ctx.ellipse(wcx - 1.8, wcy - 2.2, 1.7, 0.9, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    const pcx = -8.5, pcy = 0, pr = 3.0;
+    const port = ctx.createRadialGradient(pcx - 0.8, pcy - 0.9, 0.2, pcx, pcy, pr);
+    port.addColorStop(0, "#ffe1bd");
+    port.addColorStop(0.5, cosmicRgb(accent, 1));
+    port.addColorStop(1, "#3b1c08");
+    ctx.fillStyle = port;
+    ctx.beginPath();
+    ctx.arc(pcx, pcy, pr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+    ctx.beginPath();
+    ctx.arc(-16, -2.6, 0.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-16, 2.6, 0.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const core = ctx.createRadialGradient(-29, 0, 0.5, -29, 0, 9 + 7 * thrust);
+    core.addColorStop(0, "rgba(255,255,255,0.95)");
+    core.addColorStop(0.45, "rgba(150,225,255,0.7)");
+    core.addColorStop(1, "rgba(120,190,255,0)");
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(-29, 0, 9 + 7 * thrust, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
   function drawSpectrum() {
     const canvas = document.getElementById("nowSpectrumCanvas");
     if (!canvas) return false;
@@ -5401,99 +5906,125 @@
       canvas.height = h * dpr;
     }
     const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    if (specGradCache.h !== h || !specGradCache.hot) {
-      specGradCache.h = h;
-      const gHot = ctx.createLinearGradient(0, 0, 0, h);
-      gHot.addColorStop(0, "rgba(255, 85, 0, 0.92)");
-      gHot.addColorStop(0.32, "rgba(244, 245, 247, 0.56)");
-      gHot.addColorStop(1, "rgba(244, 245, 247, 0.14)");
-      const gWarm = ctx.createLinearGradient(0, 0, 0, h);
-      gWarm.addColorStop(0, "rgba(244, 245, 247, 0.62)");
-      gWarm.addColorStop(1, "rgba(244, 245, 247, 0.14)");
-      const gIdle = ctx.createLinearGradient(0, 0, 0, h);
-      gIdle.addColorStop(0, "rgba(244, 245, 247, 0.14)");
-      gIdle.addColorStop(1, "rgba(244, 245, 247, 0.06)");
-      specGradCache.hot = gHot;
-      specGradCache.warm = gWarm;
-      specGradCache.idle = gIdle;
+    const nowMs = performance.now();
+    let dt = COSMIC_SPEC.lastNow ? (nowMs - COSMIC_SPEC.lastNow) / 1000 : 0.016;
+    COSMIC_SPEC.lastNow = nowMs;
+    if (!(dt > 0)) dt = 0.016;
+    dt = Math.min(0.05, Math.max(0.004, dt));
+    COSMIC_SPEC.time += dt;
+    const time = COSMIC_SPEC.time;
+
+    initCosmicStars();
+    if (!COSMIC_SPEC.bg || COSMIC_SPEC.bgW !== w || COSMIC_SPEC.bgH !== h || COSMIC_SPEC.bgDpr !== dpr) {
+      COSMIC_SPEC.bg = buildCosmicBg(w, h, dpr);
+      COSMIC_SPEC.bgW = w;
+      COSMIC_SPEC.bgH = h;
+      COSMIC_SPEC.bgDpr = dpr;
     }
+    ctx.drawImage(COSMIC_SPEC.bg, 0, 0, w, h);
 
-    // Subtle dB reference gridlines
-    ctx.fillStyle = "rgba(244, 245, 247, 0.05)";
-    [0.25, 0.5, 0.75].forEach((r) => {
-      const y = Math.round(h * r);
-      ctx.fillRect(0, y, w, 1);
-    });
-
+    // Native spectrum: 64 log-spaced bins from 20 Hz to 15.5 kHz.
     const srcBars = Array.isArray(state.spectrumTarget) ? state.spectrumTarget : [];
     const srcLen = srcBars.length || 64;
-    const gap = w >= 720 ? 3 : w >= 520 ? 4 : 5;
-    const count = Math.max(24, Math.min(64, Math.floor((w + gap) / 13)));
-    if (state.spectrumCount !== count) {
-      state.spectrumCount = count;
-      const badge = document.getElementById("nowSpectrumBandBadge");
-      if (badge) badge.textContent = `${count}-band`;
+    const lowBins = Math.max(1, Math.round((srcLen * 7) / 64)); // 20-40 Hz (bins 0..6 of 64)
+    let lowSum = 0, lowMax = 0, lowCount = 0;
+    for (let i = 0; i < lowBins && i < srcBars.length; i++) {
+      const v = Number(srcBars[i] || 0);
+      if (!Number.isFinite(v)) continue;
+      lowSum += v;
+      lowCount++;
+      if (v > lowMax) lowMax = v;
     }
-    const barW = Math.max(4, (w - gap * (count - 1)) / count);
-    let moving = false;
+    const lowTarget = lowCount ? Math.max(0, Math.min(1, lowMax * 0.72 + (lowSum / lowCount) * 0.55)) : 0;
+    const rPrev = COSMIC_SPEC.rocketEnergy;
+    COSMIC_SPEC.rocketEnergy = rPrev + (lowTarget - rPrev) * (1 - Math.exp(-dt * (lowTarget > rPrev ? 14 : 4.2)));
+    const rocketEnergy = COSMIC_SPEC.rocketEnergy;
 
-    for (let i = 0; i < count; i++) {
-      let target = 0;
-      if (srcLen > 0) {
-        const fPos = count > 1 ? (i / (count - 1)) * (srcLen - 1) : 0;
-        const lo = Math.floor(fPos);
-        const hi = Math.min(srcLen - 1, lo + 1);
-        const frac = fPos - lo;
-        const interp = Number(srcBars[lo] || 0) * (1 - frac) + Number(srcBars[hi] || 0) * frac;
-        target = Math.max(0, Math.min(1, interp));
+    const N = COSMIC_SPEC.alienCount;
+    const highStart = Math.min(srcLen, lowBins);
+    const highCount = Math.max(1, srcLen - highStart);
+    let highPeak = 0;
+    for (let k = 0; k < N; k++) {
+      const a0 = highStart + Math.floor((k * highCount) / N);
+      const a1 = Math.max(a0 + 1, highStart + Math.floor(((k + 1) * highCount) / N));
+      let sum = 0, mx = 0, cnt = 0;
+      for (let i = a0; i < a1 && i < srcBars.length; i++) {
+        const v = Number(srcBars[i] || 0);
+        if (!Number.isFinite(v)) continue;
+        sum += v;
+        cnt++;
+        if (v > mx) mx = v;
       }
-      const cur = Number(state.spectrumBars[i] || 0);
-      const next = cur + (target - cur) * (target > cur ? 0.55 : 0.32);
-      state.spectrumBars[i] = next < 0.002 ? 0 : next;
+      const target = cnt ? Math.max(0, Math.min(1, mx * 0.72 + (sum / cnt) * 0.62)) : 0;
+      if (target > highPeak) highPeak = target;
+      const prev = Number(COSMIC_SPEC.alienEnergy[k] || 0);
+      COSMIC_SPEC.alienEnergy[k] = prev + (target - prev) * (1 - Math.exp(-dt * (target > prev ? 17 : 5.0)));
+    }
 
-      let peak = Number(state.spectrumPeaks[i] || 0);
-      if (state.spectrumBars[i] >= peak) {
-        peak = state.spectrumBars[i];
+    const speed = 20 + rocketEnergy * 165 + highPeak * 14;
+    COSMIC_SPEC.scrollPx += speed * dt;
+    const scrollPx = COSMIC_SPEC.scrollPx;
+
+    // Starfield with bass-driven speed streaks
+    ctx.save();
+    for (let i = 0; i < COSMIC_SPEC.stars.length; i++) {
+      const s = COSMIC_SPEC.stars[i];
+      let nx = (s.x - (scrollPx * s.depth) / w) % 1;
+      if (nx < 0) nx += 1;
+      const x = nx * w;
+      const y = s.y * h;
+      const tw = 0.62 + 0.38 * Math.sin(time * (0.9 + s.depth * 1.6) * s.speed + s.phase);
+      const alpha = Math.min(1, (0.2 + 0.62 * s.depth) * tw);
+      const rad = s.size * (0.62 + 0.42 * s.depth);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = s.tint === "warm" ? "#ffd6ad" : (s.tint === "cool" ? "#a9e2ff" : "#ffffff");
+      if (rad <= 1.1) {
+        ctx.fillRect(x, y, rad * 1.6, rad * 1.6);
       } else {
-        peak = Math.max(0, peak - 0.009);
-      }
-      state.spectrumPeaks[i] = peak < 0.002 ? 0 : peak;
-
-      if (Math.abs(target - state.spectrumBars[i]) > 0.003 || state.spectrumPeaks[i] > 0.003) {
-        moving = true;
-      }
-
-      const x = Math.round(i * (barW + gap));
-      const amp = state.spectrumBars[i];
-      const barH = Math.max(2, amp * (h - 8));
-      const y = h - barH;
-
-      ctx.fillStyle = amp >= 0.62 ? specGradCache.hot : (amp > 0.04 ? specGradCache.warm : specGradCache.idle);
-      const specRadius = Math.min(4, barW / 2);
-      ctx.beginPath();
-      if (ctx.roundRect) {
-        ctx.roundRect(x, y, barW, barH, [specRadius, specRadius, 1, 1]);
-      } else {
-        ctx.rect(x, y, barW, barH);
-      }
-      ctx.fill();
-
-      if (peak > 0.03) {
-        const peakY = Math.max(0, Math.min(h - 3, Math.round(h - peak * (h - 8) - 2)));
-        ctx.fillStyle = peak >= 0.60 ? "#ff5500" : "rgba(244, 240, 232, 0.72)";
         ctx.beginPath();
-        if (ctx.roundRect) {
-          ctx.roundRect(x, peakY, barW, 2.5, 1.25);
-        } else {
-          ctx.rect(x, peakY, barW, 2.5);
-        }
+        ctx.arc(x, y, rad, 0, Math.PI * 2);
         ctx.fill();
       }
+      const streak = speed > 68 ? Math.min(26, (speed - 68) * 0.085) * s.depth : 0;
+      if (streak > 1.2 && alpha > 0.3) {
+        const grad = ctx.createLinearGradient(x, y, x + streak, y);
+        grad.addColorStop(0, s.tint === "warm" ? "rgba(255, 196, 140, 0.55)" : "rgba(168, 220, 255, 0.5)");
+        grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(0.7, rad * 0.75);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + streak, y);
+        ctx.stroke();
+      }
     }
-    return moving;
+    ctx.restore();
+
+    const hScale = Math.max(0.64, Math.min(1.12, Math.min(h / 152, w / 640 + 0.16)));
+    const rocketX = w * (w < 520 ? 0.72 : 0.64);
+    const rocketY = h * 0.52;
+    const startGap = 54 * hScale + 4;
+    const stepVal = Math.max(12, Math.min(60, (rocketX - startGap - 18) / Math.max(1, N - 1 + 0.35)));
+
+    // Aliens: higher frequencies chasing behind the rocket (furthest/fastest first)
+    for (let k = N - 1; k >= 0; k--) {
+      const e = Number(COSMIC_SPEC.alienEnergy[k] || 0);
+      const pal = COSMIC_ALIEN_PALETTE[k % COSMIC_ALIEN_PALETTE.length];
+      const ax = rocketX - startGap - k * stepVal;
+      const ay = h * 0.56 + Math.sin(k * 1.45 + 0.4) * h * 0.19;
+      const persp = Math.max(0.72, 1 - k * 0.032);
+      const as = hScale * persp * (0.8 + 0.3 * e);
+      drawCosmicAlien(ctx, ax, ay, as, e, time, pal, k + 1);
+    }
+
+    // Rocket: driven by 20-40 Hz sub-bass
+    drawCosmicRocket(ctx, rocketX, rocketY, hScale, rocketEnergy, time);
+
+    return true;
   }
 
   function scheduleSpectrumDraw() {
@@ -5513,6 +6044,202 @@
       }
     };
     state.spectrumRafId = window.requestAnimationFrame(step);
+  }
+
+  // ---- Lyrics pane (LRCLIB via backend) ----
+
+  function idleLyrics() {
+    return { trackId: 0, state: "idle", title: "", artist: "", lines: [], match: null, offset: 0, searched: null };
+  }
+
+  function requestLyrics(track) {
+    if (!track) return;
+    const ly = state.lyrics || idleLyrics();
+    if (Number(ly.trackId) === Number(track.id) && ly.state !== "idle") return;
+    state.lyrics = {
+      trackId: track.id,
+      state: "loading",
+      title: track.title || "",
+      artist: track.artistName || "",
+      lines: [],
+      match: null,
+      offset: 0,
+      searched: null,
+    };
+    state.lyricsActiveIdx = -2;
+    send("loadLyrics", {
+      trackId: track.id,
+      title: track.title || "",
+      artist: track.artistName || "",
+      durationSec: Number(track.durationMs || 0) / 1000,
+      url: track.permalinkUrl || "",
+    });
+  }
+
+  function renderLyricsBodyHtml(ly) {
+    const st = (ly && ly.state) || "idle";
+    if (st === "loading") {
+      return `<div class="lyrics-status"><span class="lyrics-spinner" aria-hidden="true"></span>${escapeHtml(t("lyricsLoading"))}</div>
+        <div class="lyrics-skeleton" aria-hidden="true">${"<span></span>".repeat(4)}</div>`;
+    }
+    if (st === "synced") {
+      const lines = Array.isArray(ly.lines) ? ly.lines : [];
+      return `<div class="lyrics-lines" id="lyricsLines">${lines.map((ln, i) => {
+        const text = ln && ln.text ? escapeHtml(ln.text) : "♪";
+        return `<button class="lyric-line${ln && ln.text ? "" : " is-gap"}" data-lyric-idx="${i}" data-lyric-time="${Number((ln && ln.time) || 0)}" type="button">${text}</button>`;
+      }).join("")}</div>`;
+    }
+    if (st === "plain") {
+      const lines = Array.isArray(ly.lines) ? ly.lines : [];
+      return `<div class="lyrics-plain" id="lyricsPlain">${lines.map((ln) => (ln ? `<p>${escapeHtml(ln)}</p>` : `<div class="lyrics-plain-gap"></div>`)).join("")}</div>`;
+    }
+    if (st === "instrumental") {
+      return `<div class="lyrics-status">${escapeHtml(t("lyricsInstrumental"))}</div>`;
+    }
+    if (st === "none") {
+      const sq = ly.searched || {};
+      const sub = sq.artist || sq.track
+        ? `<span class="lyrics-sub">${escapeHtml(t("lyricsSearched"))}: ${escapeHtml(sq.artist || "")} — ${escapeHtml(sq.track || "")}</span>`
+        : "";
+      return `<div class="lyrics-status">${escapeHtml(t("lyricsNotFound"))}${sub}</div>`;
+    }
+    if (st === "error") {
+      return `<div class="lyrics-status is-error">${escapeHtml(t("lyricsError"))}</div>`;
+    }
+    return `<div class="lyrics-status">${escapeHtml(t("lyricsLoading"))}</div>`;
+  }
+
+  function renderLyricsPanelHtml() {
+    const ly = state.lyrics || idleLyrics();
+    const st = ly.state || "idle";
+    if (st === "idle") return "";
+    const synced = st === "synced";
+    const canRetry = st === "none" || st === "error";
+    const offset = Number(ly.offset || 0);
+    const credit = ly.match && (ly.match.artist || ly.match.track)
+      ? `<span class="lyrics-credit">${escapeHtml(ly.match.artist || "")}${ly.match.artist && ly.match.track ? " — " : ""}${escapeHtml(ly.match.track || "")} · ${escapeHtml(t("lyricsSource"))}</span>`
+      : "";
+    const offsetTxt = `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
+    return `<section class="now-lyrics-panel" id="nowLyricsPanel">
+      <div class="section-head lyrics-head">
+        <div class="section-head-left">
+          <h2 class="section-title">${escapeHtml(t("lyricsTitle"))}</h2>
+          ${credit}
+        </div>
+        <div class="lyrics-controls">
+          ${synced ? `
+            <button class="lyrics-ctl" id="btnLyricsMinus" type="button">−0.5s</button>
+            <span class="lyrics-offset" id="lyricsOffsetLabel">${offsetTxt}</span>
+            <button class="lyrics-ctl" id="btnLyricsPlus" type="button">+0.5s</button>
+            <button class="lyrics-ctl lyrics-follow${state.lyricsFollow ? " active" : ""}" id="btnLyricsFollow" type="button">${escapeHtml(t("lyricsFollow"))}</button>
+          ` : ""}
+          ${canRetry ? `<button class="lyrics-ctl" id="btnLyricsRetry" type="button">${escapeHtml(t("lyricsRetry"))}</button>` : ""}
+        </div>
+      </div>
+      <div class="lyrics-body" id="nowLyricsBody">${renderLyricsBodyHtml(ly)}</div>
+    </section>`;
+  }
+
+  function bindLyricsPanel() {
+    const panel = document.getElementById("nowLyricsPanel");
+    if (!panel) return;
+    const minus = document.getElementById("btnLyricsMinus");
+    if (minus) minus.addEventListener("click", () => send("nudgeLyrics", { seconds: -0.5 }));
+    const plus = document.getElementById("btnLyricsPlus");
+    if (plus) plus.addEventListener("click", () => send("nudgeLyrics", { seconds: 0.5 }));
+    const retry = document.getElementById("btnLyricsRetry");
+    if (retry) {
+      retry.addEventListener("click", () => {
+        state.lyrics = { ...state.lyrics, state: "loading", lines: [] };
+        refreshLyricsPanel();
+        send("retryLyrics", {});
+      });
+    }
+    const follow = document.getElementById("btnLyricsFollow");
+    if (follow) {
+      follow.addEventListener("click", () => {
+        state.lyricsFollow = !state.lyricsFollow;
+        try {
+          window.localStorage.setItem("aswain_lyrics_follow", state.lyricsFollow ? "1" : "0");
+        } catch (_) {}
+        follow.classList.toggle("active", state.lyricsFollow);
+        send("setLyricsFollow", { follow: state.lyricsFollow });
+        if (state.lyricsFollow) {
+          state.lyricsActiveIdx = -2;
+          updateLyricsHighlight(true);
+        }
+      });
+    }
+    panel.querySelectorAll(".lyric-line").forEach((el) => {
+      el.addEventListener("click", () => {
+        const idx = Number(el.dataset.lyricIdx);
+        const lines = (state.lyrics && state.lyrics.lines) || [];
+        const ln = lines[idx];
+        if (!ln) return;
+        const target = Math.max(0, Number(ln.time || 0) + Number((state.lyrics && state.lyrics.offset) || 0));
+        send("seek", { seconds: target });
+      });
+    });
+  }
+
+  function refreshLyricsPanel() {
+    const main = document.getElementById("mainView");
+    if (!main) return;
+    const existing = document.getElementById("nowLyricsPanel");
+    const html = renderLyricsPanelHtml();
+    if (existing) {
+      if (!html) {
+        existing.remove();
+        return;
+      }
+      existing.outerHTML = html;
+    } else if (html) {
+      const mainCol = main.querySelector(".now-main-col");
+      if (!mainCol) return;
+      const spectrum = mainCol.querySelector(".now-spectrum-panel");
+      if (spectrum) spectrum.insertAdjacentHTML("afterend", html);
+      else mainCol.insertAdjacentHTML("afterbegin", html);
+    }
+    bindLyricsPanel();
+    state.lyricsActiveIdx = -2;
+    updateLyricsHighlight(true);
+  }
+
+  function updateLyricsHighlight(force = false, instant = false) {
+    if (state.view !== "now") return;
+    const ly = state.lyrics;
+    if (!ly || ly.state !== "synced") return;
+    const box = document.getElementById("lyricsLines");
+    if (!box) return;
+    const lines = Array.isArray(ly.lines) ? ly.lines : [];
+    if (!lines.length) return;
+    const pos = Number((state.progress && state.progress.positionSec) || 0);
+    const eff = pos - Number(ly.offset || 0);
+    let idx = -1;
+    let lo = 0, hi = lines.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (Number((lines[mid] && lines[mid].time) || 0) <= eff) {
+        idx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (!force && idx === state.lyricsActiveIdx) return;
+    state.lyricsActiveIdx = idx;
+    const nodes = box.querySelectorAll(".lyric-line");
+    nodes.forEach((el, i) => {
+      el.classList.toggle("active", i === idx);
+      el.classList.toggle("passed", i < idx);
+    });
+    if (idx >= 0 && nodes[idx] && state.lyricsFollow) {
+      const el = nodes[idx];
+      const target = el.offsetTop - box.clientHeight / 2 + el.offsetHeight / 2;
+      const top = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, target));
+      if (instant || typeof box.scrollTo !== "function") box.scrollTop = top;
+      else box.scrollTo({ top, behavior: "smooth" });
+    }
   }
 
   let toastTimer = null;
@@ -6124,6 +6851,10 @@
           const prevId = state.nowPlaying ? state.nowPlaying.id : 0;
           state.nowPlaying = p.track || null;
           state.isSnipped = Boolean(p.isSnipped);
+          if (Number(state.lyrics && state.lyrics.trackId) !== Number(state.nowPlaying ? state.nowPlaying.id : 0)) {
+            state.lyrics = idleLyrics();
+            state.lyricsActiveIdx = -2;
+          }
           if (p.codecLabel !== undefined) state.codecLabel = p.codecLabel;
           if (p.context !== undefined) state.playbackContext = p.context || null;
           if (!state.nowPlaying) {
@@ -6182,6 +6913,7 @@
           renderPlayerBar();
           const ctl = document.getElementById("commentTimeLabel");
           if (ctl) ctl.textContent = formatTime(p.positionSec || 0);
+          updateLyricsHighlight(false);
           if (wasActive !== nowActive) {
             syncPlayingStateInDom();
           }
@@ -6321,6 +7053,26 @@
           if (Array.isArray(p.bars) && p.bars.length > 0) {
             state.spectrumTarget = p.bars;
             if (state.view === "now") scheduleSpectrumDraw();
+          }
+          break;
+
+        case "lyricsUpdated":
+          if (state.view === "now" && state.nowPlaying && Number(p.trackId) === Number(state.nowPlaying.id)) {
+            const prevState = state.lyrics ? state.lyrics.state : "idle";
+            state.lyrics = {
+              trackId: p.trackId || 0,
+              state: p.state || "idle",
+              title: p.title || "",
+              artist: p.artist || "",
+              lines: Array.isArray(p.lines) ? p.lines : [],
+              match: p.match || null,
+              offset: Number(p.offset || 0),
+              searched: p.searched || null,
+            };
+            if (prevState !== state.lyrics.state || state.lyrics.state !== "synced" || state.lyrics.offset !== undefined) {
+              state.lyricsActiveIdx = -2;
+              refreshLyricsPanel();
+            }
           }
           break;
 
