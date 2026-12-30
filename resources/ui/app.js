@@ -5303,12 +5303,6 @@
     const td = document.getElementById("miniTimeDuration");
     if (te) te.textContent = tr ? formatTime(pos) : "0:00";
     if (td) td.textContent = tr ? formatTime(dur) : "0:00";
-    const deck = document.getElementById("miniDeck");
-    if (deck) {
-      const ratio = tr && dur > 0 ? Math.min(1, Math.max(0, pos / dur)) : 0;
-      deck.style.setProperty("--mini-progress", (ratio * 100).toFixed(2) + "%");
-      deck.classList.toggle("is-playing", Boolean(tr) && isPlaying);
-    }
     if (state.miniMode) {
       drawMiniWaveform();
     }
@@ -6969,6 +6963,69 @@
       }
     });
   }
+
+  // Smooth inertial wheel scrolling for desktop panels
+  function attachSmoothWheelScroll(el, strength = 1) {
+    if (!el) return;
+    el.style.scrollBehavior = "auto";
+    let target = el.scrollTop;
+    let current = el.scrollTop;
+    let rafId = 0;
+    let animating = false;
+    let lastTs = 0;
+    const maxScroll = () => Math.max(0, el.scrollHeight - el.clientHeight);
+    const tick = (ts) => {
+      const dt = Math.min(0.05, lastTs ? (ts - lastTs) / 1000 : 0.016);
+      lastTs = ts;
+      const ease = 1 - Math.exp(-dt * 13);
+      current += (target - current) * ease;
+      if (Math.abs(target - current) < 0.35) {
+        current = target;
+        animating = false;
+        rafId = 0;
+        lastTs = 0;
+        el.scrollTop = current;
+        return;
+      }
+      el.scrollTop = current;
+      rafId = requestAnimationFrame(tick);
+    };
+    el.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.defaultPrevented) return;
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const max = maxScroll();
+      if (max <= 0) return;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 18;
+      else if (e.deltaMode === 2) dy *= el.clientHeight;
+      if (!dy) return;
+      e.preventDefault();
+      if (!animating) {
+        target = el.scrollTop;
+        current = el.scrollTop;
+      }
+      target = Math.max(0, Math.min(max, target + dy * 1.12 * strength));
+      animating = true;
+      if (!rafId) {
+        lastTs = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    }, { passive: false });
+    el.addEventListener("scroll", () => {
+      if (!animating) target = current = el.scrollTop;
+    }, { passive: true });
+    const stop = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      animating = false;
+      lastTs = 0;
+      target = current = el.scrollTop;
+    };
+    el.addEventListener("mousedown", stop, { passive: true });
+    new MutationObserver(stop).observe(el, { childList: true });
+  }
+  attachSmoothWheelScroll(document.getElementById("mainView"));
+  attachSmoothWheelScroll(document.querySelector(".nav-scroll"));
 
   // Frameless Win11 Window Drag, Top-Resize & Titlebar Controls
   document.getElementById("winTopEdge").addEventListener("mousedown", (e) => {
