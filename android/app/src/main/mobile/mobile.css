@@ -662,20 +662,23 @@ body.aswain-mobile .player-bar {
   flex-wrap: wrap;
   align-items: center;
   height: auto !important;
-  margin: 0 8px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
-  padding: 8px 12px 8px !important;
-  gap: 4px 8px;
-  border-radius: 20px;
+  margin: 0 !important;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+  gap: 6px 8px;
+  border: 0 !important;
+  border-top: 1px solid var(--hairline-strong) !important;
+  border-radius: 0 !important;
   flex-shrink: 0;
-  background: rgba(20, 19, 18, 0.94);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: var(--bg-surface) !important;
+  box-shadow: 0 -14px 30px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04) !important;
 }
 
 body.aswain-mobile .player-track {
   order: 1;
   flex: 1 1 0;
   min-width: 0;
-  gap: 8px;
+  column-gap: 10px;
+  row-gap: 3px;
   overflow: hidden;
   touch-action: none;
   -webkit-user-select: none;
@@ -685,9 +688,9 @@ body.aswain-mobile .player-track {
 }
 
 body.aswain-mobile .player-cover-wrap {
-  width: 42px;
-  height: 42px;
-  border-radius: 11px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
 }
 
 body.aswain-mobile .player-idle-slot {
@@ -722,6 +725,8 @@ body.aswain-mobile .player-right {
   order: 2;
   flex: 0 0 auto;
   gap: 4px;
+  padding: 3px 4px;
+  border-radius: 12px;
 }
 
 body.aswain-mobile .player-right .codec-label,
@@ -732,32 +737,32 @@ body.aswain-mobile .player-right .volume-val {
 }
 
 body.aswain-mobile .dsp-trigger {
-  height: 36px;
+  height: 34px;
   padding: 0 10px;
-  border-radius: 12px;
+  border-radius: 10px;
 }
 
 body.aswain-mobile .player-center {
   order: 3;
   flex: 1 0 100%;
   width: 100%;
-  gap: 2px;
+  gap: 5px;
 }
 
 body.aswain-mobile .transport-controls {
-  gap: 6px;
+  gap: 8px;
 }
 
 body.aswain-mobile .transport-controls .icon-btn {
-  width: 40px;
-  height: 36px;
-  border-radius: 12px;
+  width: 42px;
+  height: 38px;
+  border-radius: 50%;
 }
 
 body.aswain-mobile .play-primary {
-  width: 52px;
-  height: 36px;
-  border-radius: 14px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
 }
 
 body.aswain-mobile .waveform-row {
@@ -944,12 +949,23 @@ body.aswain-mobile .lyrics-plain {
   max-height: 220px;
 }
 
+body.aswain-mobile .now-spectrum-panel {
+  padding: 8px;
+}
+
 body.aswain-mobile .spectrum-stage {
-  padding: 10px 8px 8px;
+  padding: 0;
+}
+
+body.aswain-mobile .spectrum-chain-icon {
+  top: 14px;
+  right: 14px;
+  width: 36px;
+  height: 34px;
 }
 
 body.aswain-mobile #nowSpectrumCanvas {
-  height: 172px;
+  height: 200px;
 }
 
 

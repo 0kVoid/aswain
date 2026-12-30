@@ -12,6 +12,7 @@
 #include <cmath>
 #include <exception>
 #include <filesystem>
+#include <thread>
 #include <vector>
 
 #ifndef ASWAIN_VERSION
@@ -3028,6 +3029,27 @@ void AppController::handleToggleLike(int64_t trackId, bool like) {
                     }
                     applyTrackLikedState(trackId, like);
                 } else if (statusCode == 403) {
+                    // DataDome sometimes answers with a captcha challenge although the write
+                    // already landed on the server. Verify the actual state before failing.
+                    bool applied = false;
+                    for (int attempt = 0; attempt < 2 && !applied; ++attempt) {
+                        scClient_.refreshLikedIds();
+                        applied = (scClient_.isTrackLikedLocal(trackId) == like);
+                        if (!applied && attempt == 0) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                        }
+                    }
+                    if (applied) {
+                        {
+                            std::scoped_lock lock(verifyMutex_);
+                            if (pendingVerifyLike_ && pendingVerifyLike_->trackId == trackId) {
+                                pendingVerifyLike_.reset();
+                            }
+                        }
+                        emit("likedIdsSynced", {{"ids", scClient_.likedTrackIdsSnapshot()}});
+                        applyTrackLikedState(trackId, like);
+                        return;
+                    }
                     {
                         std::scoped_lock lock(verifyMutex_);
                         pendingVerifyLike_ = PendingLikeVerification{trackId, like, likeUrl, token};

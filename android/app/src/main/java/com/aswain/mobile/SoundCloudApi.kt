@@ -513,7 +513,16 @@ class SoundCloudApi(val prefs: Prefs) {
 
     private fun sendWrite(method: String, url: String, body: String): HttpResult {
         if (token.isEmpty()) return HttpResult(error = "Sign in required")
-        return execute(method, url, apiHeaders(true), body.ifEmpty { null })
+        ensureFreshToken()
+        val usedToken = token
+        var resp = execute(method, url, apiHeaders(true), body.ifEmpty { null })
+        if (resp.code == 401) {
+            // Token may have been revoked/expired between refreshes: force a refresh and retry once.
+            if (refreshSession(usedToken) == RefreshResult.SUCCESS && token != usedToken) {
+                resp = execute(method, url, apiHeaders(true), body.ifEmpty { null })
+            }
+        }
+        return resp
     }
 
     // ------------------------------------------------------------- Parsing
@@ -1270,7 +1279,28 @@ class SoundCloudApi(val prefs: Prefs) {
 
     fun setTrackLike(meId: Long, trackId: Long, like: Boolean): HttpResult {
         val url = buildActionUrl("/users/$meId/track_likes/$trackId")
-        val resp = sendWrite(if (like) "PUT" else "DELETE", url, if (like) "{}" else "")
+        var resp = sendWrite(if (like) "PUT" else "DELETE", url, if (like) "{}" else "")
+        if (!resp.ok && resp.code == 403) {
+            // DataDome may return a captcha challenge even though the write was already applied.
+            // Verify the real server state instead of rolling the UI back on a false negative.
+            for (attempt in 0 until 2) {
+                if (refreshLikedIds()) {
+                    val isLiked = synchronized(likedIds) { likedIds.contains(trackId) }
+                    if (isLiked == like) {
+                        resp = HttpResult(code = 200)
+                        break
+                    }
+                }
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(400)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+        }
         if (resp.ok) markTrackLikedLocal(trackId, like)
         return resp
     }
