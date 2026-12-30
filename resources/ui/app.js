@@ -5375,7 +5375,6 @@
     const isPlaying = st === "playing" || st === "buffering";
     const pDur = state.progress.durationSec || ((tr && tr.durationMs ? tr.durationMs : 0) / 1000);
     const pRatio = tr && pDur > 0 ? Math.min(1, Math.max(0, (state.progress.positionSec || 0) / pDur)) : 0;
-    bar.style.setProperty("--player-progress", (pRatio * 100).toFixed(2) + "%");
     bar.classList.toggle("is-playing", Boolean(tr) && isPlaying);
     document.getElementById("iconPlay").classList.toggle("hidden", isPlaying);
     document.getElementById("iconPause").classList.toggle("hidden", !isPlaying);
@@ -6964,8 +6963,8 @@
     });
   }
 
-  // Smooth inertial wheel scrolling for desktop panels
-  function attachSmoothWheelScroll(el, strength = 1) {
+  // Smooth inertial wheel scrolling for desktop panels (+ velocity-based motion blur)
+  function attachSmoothWheelScroll(el, strength = 1, blur = false) {
     if (!el) return;
     el.style.scrollBehavior = "auto";
     let target = el.scrollTop;
@@ -6973,11 +6972,17 @@
     let rafId = 0;
     let animating = false;
     let lastTs = 0;
+    const clearBlur = () => {
+      if (!blur) return;
+      el.classList.remove("is-smooth-scrolling");
+      el.style.removeProperty("--scroll-blur");
+    };
     const maxScroll = () => Math.max(0, el.scrollHeight - el.clientHeight);
     const tick = (ts) => {
       const dt = Math.min(0.05, lastTs ? (ts - lastTs) / 1000 : 0.016);
       lastTs = ts;
-      const ease = 1 - Math.exp(-dt * 13);
+      const prev = current;
+      const ease = 1 - Math.exp(-dt * 9.5);
       current += (target - current) * ease;
       if (Math.abs(target - current) < 0.35) {
         current = target;
@@ -6985,9 +6990,20 @@
         rafId = 0;
         lastTs = 0;
         el.scrollTop = current;
+        clearBlur();
         return;
       }
       el.scrollTop = current;
+      if (blur) {
+        const velocity = Math.abs(current - prev) / Math.max(dt, 0.001);
+        const blurPx = Math.min(6, velocity / 360);
+        if (blurPx > 0.08) {
+          el.classList.add("is-smooth-scrolling");
+          el.style.setProperty("--scroll-blur", blurPx.toFixed(2) + "px");
+        } else {
+          clearBlur();
+        }
+      }
       rafId = requestAnimationFrame(tick);
     };
     el.addEventListener("wheel", (e) => {
@@ -7004,7 +7020,7 @@
         target = el.scrollTop;
         current = el.scrollTop;
       }
-      target = Math.max(0, Math.min(max, target + dy * 1.12 * strength));
+      target = Math.max(0, Math.min(max, target + dy * 1.22 * strength));
       animating = true;
       if (!rafId) {
         lastTs = 0;
@@ -7019,12 +7035,13 @@
       rafId = 0;
       animating = false;
       lastTs = 0;
+      clearBlur();
       target = current = el.scrollTop;
     };
     el.addEventListener("mousedown", stop, { passive: true });
     new MutationObserver(stop).observe(el, { childList: true });
   }
-  attachSmoothWheelScroll(document.getElementById("mainView"));
+  attachSmoothWheelScroll(document.getElementById("mainView"), 1, true);
   attachSmoothWheelScroll(document.querySelector(".nav-scroll"));
 
   // Frameless Win11 Window Drag, Top-Resize & Titlebar Controls

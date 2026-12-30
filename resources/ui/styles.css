@@ -1012,6 +1012,11 @@ input:focus-visible, select:focus-visible, .select-input:focus, .text-input:focu
   animation: viewFadeIn 180ms var(--ease);
 }
 
+.main-view.is-smooth-scrolling .main-inner {
+  filter: blur(var(--scroll-blur, 0px));
+  will-change: filter;
+}
+
 @keyframes viewFadeIn {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
@@ -4212,34 +4217,19 @@ html[data-win-hidden="1"] * {
   grid-column: 2;
   position: relative;
   z-index: 30;
-  height: 88px;
-  margin: 0;
-  padding: 0 22px;
+  height: 78px;
+  margin: 0 14px 12px;
+  padding: 0 20px;
   display: grid;
   grid-template-columns: minmax(220px, 1fr) minmax(250px, 1.2fr) auto;
   align-items: center;
-  gap: 22px;
+  gap: 20px;
   background: var(--bg-surface);
-  border: 0;
-  border-top: 1px solid var(--hairline-strong);
-  border-radius: 0;
-  box-shadow: 0 -18px 40px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 20px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.035);
   overflow: hidden;
   isolation: isolate;
-}
-
-.player-bar::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  width: var(--player-progress, 0%);
-  z-index: 4;
-  pointer-events: none;
-  background: linear-gradient(90deg, rgba(var(--accent-rgb, 255, 85, 0), 0.5), var(--accent));
-  box-shadow: 0 -2px 12px rgba(var(--accent-rgb, 255, 85, 0), 0.5);
-  transition: width 120ms linear;
 }
 
 .player-track {
