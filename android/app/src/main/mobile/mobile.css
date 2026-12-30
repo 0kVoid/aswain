@@ -1016,3 +1016,136 @@ body.aswain-mobile ::-webkit-scrollbar {
   width: 0;
   height: 0;
 }
+
+/* ==========================================================================
+   HARD PHONE PERFORMANCE MODE
+   Cheap GPU/CPU path for Android WebView: no backdrop blur, no animated
+   starfield, no blurred backdrops, opaque panels, offscreen skipping.
+   ========================================================================== */
+
+/* Every backdrop-filter forces a full-area GPU readback each frame. Drop them all. */
+body.aswain-mobile *,
+body.aswain-mobile *::before,
+body.aswain-mobile *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Decorative blurred/animated layers are hidden; static gradients carry the look. */
+body.aswain-mobile .cosmos-backdrop,
+body.aswain-mobile .sidebar-cosmos,
+body.aswain-mobile .workspace-ambient,
+body.aswain-mobile .hero-art-backdrop,
+body.aswain-mobile .spotlight-backdrop,
+body.aswain-mobile .spotlight-vinyl,
+body.aswain-mobile .now-stage-backdrop,
+body.aswain-mobile .wave-studio-bg-art,
+body.aswain-mobile .mini-backdrop-img {
+  display: none !important;
+}
+
+/* No fixed background repaint during scroll. */
+html,
+body {
+  background-attachment: scroll !important;
+}
+
+/* Opaque panels replace frosted glass (blur is off, so keep them readable). */
+body.aswain-mobile .topbar {
+  background: #08090c !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35) !important;
+}
+
+body.aswain-mobile .sidebar,
+body.aswain-mobile .app-shell.sidebar-collapsed .sidebar {
+  background: #0a0b0e !important;
+  box-shadow: 12px 0 28px rgba(0, 0, 0, 0.55) !important;
+}
+
+body.aswain-mobile .queue-drawer,
+body.aswain-mobile .queue-drawer.collapsed {
+  background: #0a0b0e !important;
+  box-shadow: -12px 0 28px rgba(0, 0, 0, 0.55) !important;
+}
+
+body.aswain-mobile .player-bar {
+  background: #0a0b0f !important;
+  box-shadow: 0 -8px 18px rgba(0, 0, 0, 0.38) !important;
+}
+
+body.aswain-mobile .dsp-popover,
+body.aswain-mobile .modal-card,
+body.aswain-mobile .account-popover,
+body.aswain-mobile .toast {
+  background: #0d0f13 !important;
+}
+
+body.aswain-mobile .aswain-nav-backdrop,
+body.aswain-mobile .aswain-dsp-backdrop,
+body.aswain-mobile .modal-backdrop {
+  background: rgba(0, 0, 0, 0.66) !important;
+}
+
+/* Untranslate the offscreen queue sheet instead of compositing it permanently. */
+body.aswain-mobile .queue-drawer.collapsed {
+  visibility: hidden;
+  transition: transform 230ms cubic-bezier(0.2, 0.8, 0.2, 1), visibility 230ms;
+}
+
+body.aswain-mobile .queue-drawer:not(.collapsed) {
+  visibility: visible;
+}
+
+/* Stop looping decorative animations. */
+body.aswain-mobile .eq-bars span,
+body.aswain-mobile .cosmos-backdrop::before {
+  animation: none !important;
+}
+
+/* Native-feeling scroll: compositor vertical pan, no smooth-scroll hijack. */
+body.aswain-mobile .main-view {
+  scroll-behavior: auto !important;
+  touch-action: pan-y;
+}
+
+body.aswain-mobile .nav-scroll,
+body.aswain-mobile .queue-list,
+body.aswain-mobile .modal-card,
+body.aswain-mobile .dsp-popover {
+  scroll-behavior: auto !important;
+}
+
+/* Let Chromium skip layout/paint for rows far outside the viewport. */
+body.aswain-mobile .track-row,
+body.aswain-mobile .queue-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
+
+body.aswain-mobile .media-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 206px;
+}
+
+body.aswain-mobile .feature-row-card,
+body.aswain-mobile .recent-mix-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
+/* Lighter shadows + smaller spectrum fill area. */
+body.aswain-mobile .now-deck-card {
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36) !important;
+}
+
+body.aswain-mobile .now-deck-cover {
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.36);
+}
+
+body.aswain-mobile #nowSpectrumCanvas {
+  height: 168px;
+}
+
+body.aswain-mobile .now-stage {
+  will-change: auto;
+}

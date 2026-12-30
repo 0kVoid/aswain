@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ConsoleMessage
@@ -94,6 +95,11 @@ class MainActivity : AppCompatActivity(), AppHost {
         }
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#07080B"))
+        // Phone perf: force GPU layers for the WebView and drop overscroll glow / scrollbars.
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+        webView.isVerticalScrollBarEnabled = false
+        webView.isHorizontalScrollBarEnabled = false
         webView.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(webView)
         setContentView(root)
@@ -127,6 +133,7 @@ class MainActivity : AppCompatActivity(), AppHost {
         ws.cacheMode = WebSettings.LOAD_DEFAULT
         ws.allowFileAccess = true
         ws.allowContentAccess = true
+        ws.setGeolocationEnabled(false)
         ws.setSupportZoom(false)
         ws.builtInZoomControls = false
         ws.displayZoomControls = false

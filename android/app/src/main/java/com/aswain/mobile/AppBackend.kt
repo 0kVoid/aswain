@@ -364,7 +364,8 @@ class AppBackend(private val prefs: Prefs) {
                         val arr = JSONArray()
                         for (v in bars) {
                             if (v > 0.002f) any = true
-                            arr.put(v.toDouble())
+                            // 3 decimals is plenty for 168-200px tall bars and keeps bridge JSON short.
+                            arr.put(Math.round(v * 1000.0) / 1000.0)
                         }
                         if (any || spectrumWasNonZero) {
                             spectrumWasNonZero = any
@@ -375,7 +376,7 @@ class AppBackend(private val prefs: Prefs) {
                     }
                 }
             }
-            mainHandler.postDelayed(this, 33L)
+            mainHandler.postDelayed(this, 40L)
         }
     }
 
@@ -389,7 +390,7 @@ class AppBackend(private val prefs: Prefs) {
             if (!spectrumRunning) {
                 spectrumRunning = true
                 spectrumWasNonZero = false
-                mainHandler.postDelayed(spectrumRunnable, 33L)
+                mainHandler.postDelayed(spectrumRunnable, 40L)
             }
         }
     }
@@ -2752,7 +2753,7 @@ class AppBackend(private val prefs: Prefs) {
     }
 
     companion object {
-        private const val FALLBACK_VERSION = "0.0.10"
+        private const val FALLBACK_VERSION = "0.0.11"
         private const val RELEASE_PAGE_URL = "https://github.com/0kVoid/aswain/releases/tag/aswain"
     }
 }

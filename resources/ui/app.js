@@ -1,6 +1,16 @@
 (() => {
   "use strict";
 
+  // Android WebView runs on phone hardware: this flag switches on the aggressive
+  // mobile performance path (smaller artwork, no decorative rAF, lighter canvases).
+  const MOBILE_OPT = /Android/i.test(navigator.userAgent || "") && Boolean(window.chrome && window.chrome.webview);
+
+  function mobileArtUrl(url, small) {
+    if (!MOBILE_OPT || !url) return url || "";
+    const target = small ? "-t200x200" : "-t300x300";
+    return String(url).replace(/-(?:t\d+x\d+|large|crop|small|tiny|badge|mini|original)(?=\.(?:jpe?g|png|webp))/i, target);
+  }
+
   function parseHexRgb(hex) {
     const clean = String(hex || "").trim();
     const m = /^#([0-9a-f]{6})$/i.exec(clean);
@@ -72,6 +82,8 @@
   function initCosmicBackdrop() {
     const shell = document.getElementById("appShell");
     if (!shell) return;
+    // Phone perf mode: static CSS gradients replace the animated star canvases and pointer glow.
+    if (MOBILE_OPT) return;
 
     const reduceMotion = typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1418,10 +1430,12 @@
   }
 
   function imgTag(url, cls, eager = false) {
-    const clean = url ? escapeHtml(url) : "";
+    const smallArt = /track-thumb|queue-item-art|comment-avatar|account-avatar|seed-chip-art|recent-mix-art/.test(cls || "");
+    const finalUrl = MOBILE_OPT ? mobileArtUrl(url, smallArt) : url;
+    const clean = finalUrl ? escapeHtml(finalUrl) : "";
     const emptyCls = clean ? "" : " is-empty";
     const loadingAttr = eager ? "" : ' loading="lazy"';
-    return `<img class="${cls}${emptyCls}" src="${clean}" alt=""${loadingAttr} referrerpolicy="no-referrer" onerror="this.classList.add('is-empty')" />`;
+    return `<img class="${cls}${emptyCls}" src="${clean}" alt=""${loadingAttr} decoding="async" referrerpolicy="no-referrer" onerror="this.classList.add('is-empty')" />`;
   }
 
   const PLACEHOLDER_DISC = `<span class="art-placeholder" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg></span>`;
@@ -2634,7 +2648,7 @@
     const leadArt = ((tracks || []).find((tr) => tr && tr.artworkUrl) || {}).artworkUrl || "";
     return `
       <section class="collection-hero">
-        ${leadArt ? `<img class="hero-art-backdrop" src="${escapeHtml(leadArt)}" alt="" referrerpolicy="no-referrer" />` : ""}
+        ${leadArt && !MOBILE_OPT ? `<img class="hero-art-backdrop" src="${escapeHtml(leadArt)}" alt="" referrerpolicy="no-referrer" />` : ""}
         ${renderMosaicCover(tracks, fallbackKind)}
         <div class="collection-hero-body">
           ${kicker ? `<div class="collection-hero-kicker">${escapeHtml(kicker)}</div>` : ""}
@@ -2932,7 +2946,7 @@
       html += `<div class="discover-hero-row">`;
       html += `
         <div class="spotlight-card ${spotActive ? "is-playing" : ""}" id="discoverSpotlight" ${playlistDataAttrs(spotlightMix)} data-pl-default-sub="${escapeHtml(spotSub)}">
-          ${spotlightMix.artworkUrl ? `<img class="spotlight-backdrop" src="${escapeHtml(spotlightMix.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
+          ${spotlightMix.artworkUrl && !MOBILE_OPT ? `<img class="spotlight-backdrop" src="${escapeHtml(spotlightMix.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
           <div class="spotlight-art-wrap" id="btnSpotArt">
             <span class="spotlight-vinyl" aria-hidden="true"></span>
             ${PLACEHOLDER_DISC}
@@ -3654,7 +3668,7 @@
 
       html += `
         <div class="now-stage">
-          ${tr.artworkUrl ? `<img class="now-stage-backdrop" src="${escapeHtml(tr.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
+          ${tr.artworkUrl && !MOBILE_OPT ? `<img class="now-stage-backdrop" src="${escapeHtml(tr.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
           <div class="now-studio-grid">
             <div class="now-deck-card">
               <div class="now-deck-cover">
@@ -5255,9 +5269,12 @@
   function syncCoverImg(imgEl, url) {
     if (!imgEl) return;
     if (url) {
-      if (imgEl.getAttribute("src") !== url) {
+      const small = imgEl.id === "playerCover" || imgEl.id === "miniCover" || imgEl.id === "miniBackdropImg";
+      const src = mobileArtUrl(url, small);
+      if (imgEl.getAttribute("src") !== src) {
         imgEl.classList.remove("is-empty");
-        imgEl.src = url;
+        imgEl.decoding = "async";
+        imgEl.src = src;
       }
     } else {
       imgEl.classList.add("is-empty");
@@ -5266,10 +5283,14 @@
   }
 
   function updateMiniDeck() {
+    // Desktop-only mini player is hidden on Android; skip its DOM/image work every tick.
+    if (MOBILE_OPT) return;
     const tr = state.nowPlaying;
     const artUrl = tr && tr.artworkUrl ? tr.artworkUrl : "";
-    syncCoverImg(document.getElementById("miniCover"), artUrl);
-    syncCoverImg(document.getElementById("miniBackdropImg"), artUrl);
+    if (!MOBILE_OPT) {
+      syncCoverImg(document.getElementById("miniCover"), artUrl);
+      syncCoverImg(document.getElementById("miniBackdropImg"), artUrl);
+    }
 
     const titleEl = document.getElementById("miniTitle");
     const artistEl = document.getElementById("miniArtist");
@@ -5333,7 +5354,9 @@
       && state.discover.sections[0].items[0]
       && state.discover.sections[0].items[0].artworkUrl
     ) || "";
-    syncCoverImg(document.getElementById("workspaceAmbientImg"), artUrl || firstHeroArt);
+    if (!MOBILE_OPT) {
+      syncCoverImg(document.getElementById("workspaceAmbientImg"), artUrl || firstHeroArt);
+    }
 
     const navNowChip = document.getElementById("navNowChip");
     if (navNowChip) {
@@ -5399,7 +5422,7 @@
 
   function drawWaveformBars(canvas, wrap, h, hoverRatio, targetBars = 0) {
     if (!canvas || !wrap) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = MOBILE_OPT ? Math.min(1.5, window.devicePixelRatio || 1) : (window.devicePixelRatio || 1);
     const w = wrap.clientWidth;
     if (w <= 0) return;
     if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
@@ -5562,7 +5585,8 @@
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    for (let i = 0; i < 24; i++) {
+    const dustCount = MOBILE_OPT ? 10 : 24;
+    for (let i = 0; i < dustCount; i++) {
       STAR_SPEC.dust.push({
         x: rnd(),
         y: 0.06 + rnd() * 0.62,
@@ -5580,14 +5604,22 @@
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(rot);
-    const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 3.2);
-    halo.addColorStop(0, rgbaC(glowCol, 0.30 * alpha));
-    halo.addColorStop(0.45, rgbaC(glowCol, 0.10 * alpha));
-    halo.addColorStop(1, rgbaC(glowCol, 0));
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 3.2, 0, Math.PI * 2);
-    ctx.fill();
+    if (MOBILE_OPT) {
+      // Cheap halo for phones (no per-star radial gradient allocation)
+      ctx.fillStyle = rgbaC(glowCol, 0.16 * alpha);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 3.2);
+      halo.addColorStop(0, rgbaC(glowCol, 0.30 * alpha));
+      halo.addColorStop(0.45, rgbaC(glowCol, 0.10 * alpha));
+      halo.addColorStop(1, rgbaC(glowCol, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // 4-point sparkle body with concave sides
     const R = r * 1.9;
@@ -5640,7 +5672,7 @@
     const h = Math.floor(specSizeCache.h);
     if (!w || !h) return false;
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = MOBILE_OPT ? 1 : Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -5701,18 +5733,20 @@
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
-    const wash = ctx.createRadialGradient(w * 0.5, horizonY + 10, 0, w * 0.5, horizonY + 10, Math.max(w * 0.6, h * 2.0));
-    wash.addColorStop(0, rgbaC(pal.accent, 0.14));
-    wash.addColorStop(0.42, rgbaC(pal.accent, 0.045));
-    wash.addColorStop(1, rgbaC(pal.accent, 0));
-    ctx.fillStyle = wash;
-    ctx.fillRect(0, 0, w, h);
+    if (!MOBILE_OPT) {
+      const wash = ctx.createRadialGradient(w * 0.5, horizonY + 10, 0, w * 0.5, horizonY + 10, Math.max(w * 0.6, h * 2.0));
+      wash.addColorStop(0, rgbaC(pal.accent, 0.14));
+      wash.addColorStop(0.42, rgbaC(pal.accent, 0.045));
+      wash.addColorStop(1, rgbaC(pal.accent, 0));
+      ctx.fillStyle = wash;
+      ctx.fillRect(0, 0, w, h);
 
-    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.8);
-    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
-    vig.addColorStop(1, "rgba(0, 0, 0, 0.30)");
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, w, h);
+      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.8);
+      vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+      vig.addColorStop(1, "rgba(0, 0, 0, 0.30)");
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     // floating dust motes
     for (let i = 0; i < STAR_SPEC.dust.length; i++) {
@@ -5813,11 +5847,15 @@
       const starY = horizonY - stemH;
       const starR = 2.6 + 5.0 * Math.pow(level, 1.1) + 0.6 * Math.sin(time * (2.2 + (i % 5) * 0.3) + tw * 1.7);
 
-      const sg = ctx.createLinearGradient(0, starY, 0, horizonY);
-      sg.addColorStop(0, rgbaC(pal.accentGlow, 0.78));
-      sg.addColorStop(0.55, rgbaC(pal.accentSoft, 0.30 + 0.22 * level));
-      sg.addColorStop(1, rgbaC(pal.accent, 0.08 + 0.18 * lowLevel));
-      ctx.strokeStyle = sg;
+      if (MOBILE_OPT) {
+        ctx.strokeStyle = rgbaC(pal.accentSoft, 0.42 + 0.38 * level);
+      } else {
+        const sg = ctx.createLinearGradient(0, starY, 0, horizonY);
+        sg.addColorStop(0, rgbaC(pal.accentGlow, 0.78));
+        sg.addColorStop(0.55, rgbaC(pal.accentSoft, 0.30 + 0.22 * level));
+        sg.addColorStop(1, rgbaC(pal.accent, 0.08 + 0.18 * lowLevel));
+        ctx.strokeStyle = sg;
+      }
       ctx.lineWidth = 1 + 0.55 * level;
       ctx.lineCap = "round";
       ctx.beginPath();
@@ -5855,7 +5893,9 @@
     const step = (nowTs) => {
       state.spectrumRafId = 0;
       if (document.hidden || state.view !== "now") return;
-      if (lastSpectrumDrawTs && (nowTs - lastSpectrumDrawTs) < 33) {
+      const st = state.progress && state.progress.state;
+      const minGap = MOBILE_OPT ? ((st === "playing" || st === "buffering") ? 42 : 80) : 33;
+      if (lastSpectrumDrawTs && (nowTs - lastSpectrumDrawTs) < minGap) {
         state.spectrumRafId = window.requestAnimationFrame(step);
         return;
       }
@@ -7041,8 +7081,10 @@
     el.addEventListener("mousedown", stop, { passive: true });
     new MutationObserver(stop).observe(el, { childList: true });
   }
-  attachSmoothWheelScroll(document.getElementById("mainView"), 1, true);
-  attachSmoothWheelScroll(document.querySelector(".nav-scroll"));
+  if (!MOBILE_OPT) {
+    attachSmoothWheelScroll(document.getElementById("mainView"), 1, true);
+    attachSmoothWheelScroll(document.querySelector(".nav-scroll"));
+  }
 
   // Frameless Win11 Window Drag, Top-Resize & Titlebar Controls
   document.getElementById("winTopEdge").addEventListener("mousedown", (e) => {

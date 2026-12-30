@@ -180,6 +180,28 @@
       clickGuardUntil = 0;
     }, true);
 
+    // Chromium disables compositor-threaded scrolling on any document with a non-passive
+    // touchmove listener. Keep the persistent document listeners passive and only attach a
+    // non-passive blocker while a horizontal/swipe drag is actually committed.
+    var touchMoveBlocker = null;
+    function syncTouchBlock() {
+      var need = Boolean(
+        (navDrag && navDrag.committed) ||
+        (queueDrag && queueDrag.committed) ||
+        (panelDrag && panelDrag.committed) ||
+        (nowPull && nowPull.committed)
+      );
+      if (need && !touchMoveBlocker) {
+        touchMoveBlocker = function (e) {
+          if (e.cancelable) e.preventDefault();
+        };
+        document.addEventListener("touchmove", touchMoveBlocker, { passive: false });
+      } else if (!need && touchMoveBlocker) {
+        document.removeEventListener("touchmove", touchMoveBlocker, { passive: false });
+        touchMoveBlocker = null;
+      }
+    }
+
     function isQueueOpen() {
       var qd = $("queueDrawer");
       return Boolean(qd && !qd.classList.contains("collapsed"));
@@ -277,16 +299,17 @@
           return;
         }
         navDrag.committed = true;
+        syncTouchBlock();
       }
-      if (e.cancelable) e.preventDefault();
       var w = navWidth();
       paintNavDrag(navDrag.mode === "open" ? -w + Math.max(0, dx) : Math.min(0, dx));
-    }, { passive: false });
+    }, { passive: true });
 
     function finishNavDrag(e, cancelled) {
       if (!navDrag) return;
       var d = navDrag;
       navDrag = null;
+      syncTouchBlock();
       if (!d.committed) return;
       if (cancelled) {
         settleNavDrag(d.mode === "close");
@@ -374,15 +397,16 @@
           return;
         }
         queueDrag.committed = true;
+        syncTouchBlock();
       }
-      if (e.cancelable) e.preventDefault();
       paintQueueDrag(Math.max(0, dx));
-    }, { passive: false });
+    }, { passive: true });
 
     function finishQueueDrag(e, cancelled) {
       if (!queueDrag) return;
       var d = queueDrag;
       queueDrag = null;
+      syncTouchBlock();
       if (!d.committed) return;
       if (cancelled) {
         clearQueueDrag();
@@ -467,8 +491,8 @@
         if (Math.abs(dx) < 10) return;
         panelDrag.mode = dx > 0 ? "nav" : "queue";
         panelDrag.committed = true;
+        syncTouchBlock();
       }
-      if (e.cancelable) e.preventDefault();
       if (panelDrag.mode === "nav") {
         var w = navWidth();
         paintNavDrag(Math.max(-w, Math.min(0, -w + dx)));
@@ -476,12 +500,13 @@
         var qw = queueWidth();
         paintQueueDrag(Math.max(0, Math.min(qw, qw + dx)));
       }
-    }, { passive: false });
+    }, { passive: true });
 
     function finishPanelDrag(e, cancelled) {
       if (!panelDrag) return;
       var d = panelDrag;
       panelDrag = null;
+      syncTouchBlock();
       if (!d.committed) return;
       if (cancelled) {
         if (d.mode === "nav") settleNavDrag(false);
@@ -932,14 +957,15 @@
           if (!nowPull.committed) {
             if (pdy > 10 && pdy > Math.abs(pdx) * 1.2 && mainViewEl.scrollTop <= 0) {
               nowPull.committed = true;
+              syncTouchBlock();
             } else if (pdy < -8 || Math.abs(pdx) > 14) {
               nowPull = null;
+              syncTouchBlock();
               return;
             } else {
               return;
             }
           }
-          if (e.cancelable) e.preventDefault();
           nowPull.dy = pdy;
           var stage = mainViewEl.querySelector(".now-stage");
           if (stage) {
@@ -949,12 +975,13 @@
             stage.style.opacity = String(Math.max(0.5, 1 - pdy / 560));
           }
         }
-      }, { passive: false });
+      }, { passive: true });
 
       var finishMainTouch = function (cancelled) {
         if (nowPull) {
           var pull = nowPull;
           nowPull = null;
+          syncTouchBlock();
           if (pull.committed) {
             resetNowPullVisual(true);
             if (!cancelled) {
