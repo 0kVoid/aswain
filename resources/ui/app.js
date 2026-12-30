@@ -5773,31 +5773,6 @@
     for (let i = 0; i < stemCount; i++) frameMax = Math.max(frameMax, STAR_SPEC.lift[i] || 0);
     STAR_SPEC.peak = Math.max(0.22, STAR_SPEC.peak * Math.exp(-dt * 0.25), frameMax);
 
-    // ---- Tick strip under the horizon, breathing with the low band ----
-    const tickTop = horizonY + 7;
-    const tickBottom = h - bottomPad;
-    const tickBand = Math.max(8, tickBottom - tickTop);
-    const tickCount = Math.max(8, Math.floor(spanW / 17));
-    const tickStep = spanW / tickCount;
-    ctx.save();
-    ctx.lineCap = "round";
-    for (let i = 0; i < tickCount; i++) {
-      const tx = left + (i + 0.5) * tickStep;
-      const wave = 0.5 + 0.5 * Math.sin(time * 1.1 - i * 0.33);
-      const pulse = 0.5 + 0.5 * Math.sin(time * 2.4 + i * 0.55);
-      const base = 5 + tickBand * 0.32;
-      const len = base + (tickBand - base) * (0.2 + 0.8 * lowLevel * (0.55 + 0.45 * wave));
-      const skew = Math.min(3.2, tickBand * 0.22);
-      const alpha = 0.18 + 0.34 * (0.35 + 0.65 * lowLevel) * (0.55 + 0.45 * pulse);
-      ctx.strokeStyle = rgbaC(pal.muted, alpha);
-      ctx.lineWidth = i % 4 === 0 ? 1.6 : 1.15;
-      ctx.beginPath();
-      ctx.moveTo(tx, tickTop);
-      ctx.lineTo(tx + skew * (i % 2 === 0 ? 1 : 0.72), tickTop + len);
-      ctx.stroke();
-    }
-    ctx.restore();
-
     // ---- Horizon line ----
     const hg = ctx.createLinearGradient(left, 0, right, 0);
     hg.addColorStop(0, rgbaC(pal.text, 0.05));
