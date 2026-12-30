@@ -5303,6 +5303,12 @@
     const td = document.getElementById("miniTimeDuration");
     if (te) te.textContent = tr ? formatTime(pos) : "0:00";
     if (td) td.textContent = tr ? formatTime(dur) : "0:00";
+    const deck = document.getElementById("miniDeck");
+    if (deck) {
+      const ratio = tr && dur > 0 ? Math.min(1, Math.max(0, pos / dur)) : 0;
+      deck.style.setProperty("--mini-progress", (ratio * 100).toFixed(2) + "%");
+      deck.classList.toggle("is-playing", Boolean(tr) && isPlaying);
+    }
     if (state.miniMode) {
       drawMiniWaveform();
     }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Aswain VERSION 0.0.9 LANGUAGES C CXX)
+project(Aswain VERSION 0.0.10 LANGUAGES C CXX)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

@@ -5215,20 +5215,38 @@ body.mini-mode .toast {
 }
 
 .mini-deck {
+  --mini-progress: 0%;
   height: 100vh;
   width: 100vw;
   box-sizing: border-box;
   position: relative;
   overflow: hidden;
-  background: var(--bg-deep);
+  background: var(--bg-surface);
   border: 0;
+  border-top: 1px solid var(--hairline-strong);
   border-radius: 0;
   padding: 12px 16px;
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
+  grid-template-columns: 74px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   align-items: stretch;
   gap: 14px;
+  isolation: isolate;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+.mini-deck::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: var(--mini-progress, 0%);
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(var(--accent-rgb, 255, 85, 0), 0.5), var(--accent));
+  box-shadow: 0 0 12px rgba(var(--accent-rgb, 255, 85, 0), 0.55);
+  transition: width 120ms linear;
 }
 
 .mini-backdrop {
@@ -5243,16 +5261,18 @@ body.mini-mode .toast {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(105deg, rgba(11, 10, 9, 0.52) 0%, rgba(18, 17, 16, 0.86) 100%);
+  background:
+    radial-gradient(120% 150% at 0% 0%, rgba(var(--accent-rgb, 255, 85, 0), 0.10), transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 60%);
 }
 
 .mini-backdrop-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transform: scale(1.25);
-  filter: blur(44px) saturate(1.35);
-  opacity: 0.34;
+  transform: scale(1.3);
+  filter: blur(54px) saturate(1.3);
+  opacity: 0.16;
 }
 
 .mini-backdrop-img.is-empty {
@@ -5262,13 +5282,14 @@ body.mini-mode .toast {
 .mini-art-wrap {
   position: relative;
   z-index: 1;
-  width: 112px;
-  height: 112px;
-  border-radius: 10px;
+  align-self: center;
+  width: 74px;
+  height: 74px;
+  border-radius: 50%;
   overflow: hidden;
-  background: var(--bg-surface);
-  border: 1px solid rgba(244, 240, 232, 0.12);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(var(--accent-rgb, 255, 85, 0), 0.16);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -5296,7 +5317,7 @@ body.mini-mode .toast {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
 }
 
 .mini-top {
@@ -5314,8 +5335,9 @@ body.mini-mode .toast {
 
 .mini-title {
   font-family: var(--font-display);
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 600;
+  letter-spacing: -0.005em;
   line-height: 18px;
   color: var(--text-primary);
   white-space: nowrap;
@@ -5324,8 +5346,8 @@ body.mini-mode .toast {
 }
 
 .mini-artist {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 11.5px;
+  line-height: 15px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -5339,10 +5361,23 @@ body.mini-mode .toast {
   flex-shrink: 0;
 }
 
-.mini-win-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
+.mini-deck .mini-win-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.mini-deck .mini-win-btn:hover {
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+
+.mini-deck .mini-win-btn.win-btn-close:hover {
+  background: rgba(201, 52, 58, 0.9);
+  color: #ffffff;
 }
 
 .mini-scrub-row {
@@ -5353,8 +5388,10 @@ body.mini-mode .toast {
 
 .mini-tc {
   font-size: 10.5px;
-  min-width: 30px;
+  min-width: 28px;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 
 .mini-tc-end {
@@ -5379,43 +5416,78 @@ body.mini-mode .toast {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
 .mini-left-btns {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
-.mini-icon-btn {
-  width: 28px;
-  height: 28px;
+.mini-deck .mini-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  transition: color 140ms var(--ease), background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
-.mini-icon-btn.active {
+.mini-deck .mini-icon-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+.mini-deck #btnMiniLike,
+.mini-deck #btnMiniDislike {
+  width: 26px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+}
+
+.mini-deck #btnMiniLike:hover,
+.mini-deck #btnMiniDislike:hover {
+  color: var(--text-primary);
+  border-color: var(--hairline-strong);
+  background: var(--bg-floating);
+}
+
+.mini-deck #btnMiniLike.active {
   color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.mini-deck #btnMiniDislike.active {
+  color: #f37a7e;
+  border-color: rgba(229, 72, 77, 0.55);
+  background: rgba(229, 72, 77, 0.12);
 }
 
 .mini-play-btn {
-  width: 34px;
-  height: 30px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 10px;
-  background: var(--action-primary);
-  color: var(--action-primary-ink);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  width: 36px;
+  height: 36px;
+  margin: 0 1px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 6px 16px rgba(var(--accent-rgb, 255, 85, 0), 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.28);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 140ms var(--ease), transform 140ms var(--ease);
+  transition: background-color 140ms var(--ease), transform 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 
 .mini-play-btn:hover {
-  background: var(--action-primary-hover);
+  background: var(--accent-hover);
+  box-shadow: 0 8px 20px rgba(var(--accent-rgb, 255, 85, 0), 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .mini-play-btn:active {
@@ -5427,15 +5499,24 @@ body.mini-mode .toast {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  height: 30px;
+  padding: 0 8px 0 3px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
   flex-shrink: 1;
-  padding-right: 4px;
+}
+
+.mini-right-vol .mini-icon-btn {
+  width: 24px;
+  height: 24px;
 }
 
 .mini-vol-slider {
-  width: 52px;
-  min-width: 36px;
-  max-width: 58px;
-  flex: 0 1 52px;
+  width: 50px;
+  min-width: 34px;
+  max-width: 54px;
+  flex: 0 1 50px;
   margin: 0;
 }
 
