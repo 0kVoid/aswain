@@ -6,7 +6,7 @@
   const MOBILE_OPT = /Android/i.test(navigator.userAgent || "") && Boolean(window.chrome && window.chrome.webview);
 
   function mobileArtUrl(url, small) {
-    if (!MOBILE_OPT || !url) return url || "";
+    if (!url) return "";
     const target = small ? "-t200x200" : "-t300x300";
     return String(url).replace(/-(?:t\d+x\d+|large|crop|small|tiny|badge|mini|original)(?=\.(?:jpe?g|png|webp))/i, target);
   }
@@ -2626,14 +2626,14 @@
     if (arts.length >= 4) {
       return `
         <div class="collection-mosaic is-grid" aria-hidden="true">
-          ${arts.map((u) => `<img class="mosaic-cell" src="${escapeHtml(u)}" alt="" referrerpolicy="no-referrer" />`).join("")}
+          ${arts.map((u) => `<img class="mosaic-cell" src="${escapeHtml(mobileArtUrl(u, true))}" alt="" decoding="async" referrerpolicy="no-referrer" />`).join("")}
         </div>
       `;
     }
     if (arts.length > 0) {
       return `
         <div class="collection-mosaic" aria-hidden="true">
-          <img class="mosaic-single" src="${escapeHtml(arts[0])}" alt="" referrerpolicy="no-referrer" />
+          <img class="mosaic-single" src="${escapeHtml(mobileArtUrl(arts[0], false))}" alt="" decoding="async" referrerpolicy="no-referrer" />
         </div>
       `;
     }
@@ -2648,7 +2648,7 @@
     const leadArt = ((tracks || []).find((tr) => tr && tr.artworkUrl) || {}).artworkUrl || "";
     return `
       <section class="collection-hero">
-        ${leadArt && !MOBILE_OPT ? `<img class="hero-art-backdrop" src="${escapeHtml(leadArt)}" alt="" referrerpolicy="no-referrer" />` : ""}
+        ${leadArt && !MOBILE_OPT ? `<img class="hero-art-backdrop" src="${escapeHtml(mobileArtUrl(leadArt, true))}" alt="" decoding="async" referrerpolicy="no-referrer" />` : ""}
         ${renderMosaicCover(tracks, fallbackKind)}
         <div class="collection-hero-body">
           ${kicker ? `<div class="collection-hero-kicker">${escapeHtml(kicker)}</div>` : ""}
@@ -2946,7 +2946,7 @@
       html += `<div class="discover-hero-row">`;
       html += `
         <div class="spotlight-card ${spotActive ? "is-playing" : ""}" id="discoverSpotlight" ${playlistDataAttrs(spotlightMix)} data-pl-default-sub="${escapeHtml(spotSub)}">
-          ${spotlightMix.artworkUrl && !MOBILE_OPT ? `<img class="spotlight-backdrop" src="${escapeHtml(spotlightMix.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
+          ${spotlightMix.artworkUrl && !MOBILE_OPT ? `<img class="spotlight-backdrop" src="${escapeHtml(mobileArtUrl(spotlightMix.artworkUrl, true))}" alt="" decoding="async" referrerpolicy="no-referrer" />` : ""}
           <div class="spotlight-art-wrap" id="btnSpotArt">
             <span class="spotlight-vinyl" aria-hidden="true"></span>
             ${PLACEHOLDER_DISC}
@@ -3290,7 +3290,7 @@
           <div class="mixlab-seeds-list">
             ${ml.seeds.map((s) => `
               <span class="seed-chip">
-                ${s.artworkUrl ? `<img class="seed-chip-art" src="${escapeHtml(s.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
+                ${s.artworkUrl ? `<img class="seed-chip-art" src="${escapeHtml(mobileArtUrl(s.artworkUrl, true))}" alt="" decoding="async" referrerpolicy="no-referrer" />` : ""}
                 <span class="seed-chip-text">${escapeHtml(s.title)}</span>
                 <button class="seed-chip-rm" data-rm-seed="${s.id}" type="button" aria-label="Remove">×</button>
               </span>
@@ -3668,7 +3668,7 @@
 
       html += `
         <div class="now-stage">
-          ${tr.artworkUrl && !MOBILE_OPT ? `<img class="now-stage-backdrop" src="${escapeHtml(tr.artworkUrl)}" alt="" referrerpolicy="no-referrer" />` : ""}
+          ${tr.artworkUrl && !MOBILE_OPT ? `<img class="now-stage-backdrop" src="${escapeHtml(mobileArtUrl(tr.artworkUrl, true))}" alt="" decoding="async" referrerpolicy="no-referrer" />` : ""}
           <div class="now-studio-grid">
             <div class="now-deck-card">
               <div class="now-deck-cover">
@@ -5660,6 +5660,7 @@
   }
 
   function drawSpectrum() {
+    if (MOBILE_OPT) return false;
     const canvas = document.getElementById("nowSpectrumCanvas");
     if (!canvas) return false;
     if (specSizeCache.canvas !== canvas || specSizeCache.dirty || !specSizeCache.w || !specSizeCache.h) {
@@ -5888,6 +5889,7 @@
   }
 
   function scheduleSpectrumDraw() {
+    if (MOBILE_OPT) return;
     if (document.hidden || state.view !== "now") return;
     if (state.spectrumRafId) return;
     const step = (nowTs) => {
@@ -6698,6 +6700,22 @@
           }
           break;
 
+        case "searchSuggestionsLoaded": {
+          suggestState.busy = false;
+          const cur = searchInputEl ? searchInputEl.value.trim() : "";
+          if (p.query === cur && document.activeElement === searchInputEl) {
+            renderSearchSuggestions(Array.isArray(p.suggestions) ? p.suggestions : [], cur);
+          }
+          if (suggestState.pending && suggestState.pending !== p.query) {
+            const nextQ = suggestState.pending;
+            suggestState.pending = "";
+            scheduleSearchSuggestions(nextQ, 0);
+          } else {
+            suggestState.pending = "";
+          }
+          break;
+        }
+
         case "queueUpdated":
           state.queue = p;
           if (p.context !== undefined) state.playbackContext = p.context || null;
@@ -7196,21 +7214,196 @@
     window.history.replaceState({ idx: 0 }, "", "#discover");
   }
 
-  document.getElementById("searchForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const q = document.getElementById("searchInput").value.trim();
-    if (!q) return;
-    if (/^(https?:\/\/)?(www\.|m\.|on\.)?soundcloud\.com\//i.test(q)) {
-      send("resolveUrl", { url: q });
+  // Search suggestions (SoundCloud query autocomplete)
+  const searchFormEl = document.getElementById("searchForm");
+  const searchInputEl = document.getElementById("searchInput");
+  const searchSuggestEl = document.createElement("div");
+  searchSuggestEl.id = "searchSuggest";
+  searchSuggestEl.className = "search-suggest hidden";
+  searchSuggestEl.setAttribute("role", "listbox");
+  searchSuggestEl.setAttribute("aria-label", "Search suggestions");
+  document.body.appendChild(searchSuggestEl);
+
+  const suggestState = {
+    items: [],
+    activeIndex: -1,
+    query: "",
+    lastSent: "",
+    busy: false,
+    pending: "",
+    timer: 0,
+  };
+
+  function positionSearchSuggest() {
+    if (!searchFormEl || searchSuggestEl.classList.contains("hidden")) return;
+    const rect = searchFormEl.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const viewW = vv ? vv.width : window.innerWidth;
+    const viewH = vv ? vv.height : window.innerHeight;
+    const maxW = Math.max(220, Math.min(rect.width, viewW - 16));
+    const left = Math.max(8, Math.min(rect.left, viewW - maxW - 8));
+    const top = Math.min(rect.bottom + 8, viewH - 120);
+    searchSuggestEl.style.left = `${Math.round(left)}px`;
+    searchSuggestEl.style.top = `${Math.round(top)}px`;
+    searchSuggestEl.style.width = `${Math.round(maxW)}px`;
+    searchSuggestEl.style.maxHeight = `${Math.max(120, Math.min(360, viewH - top - 16))}px`;
+  }
+
+  function hideSearchSuggest() {
+    if (!searchSuggestEl) return;
+    searchSuggestEl.classList.add("hidden");
+    searchSuggestEl.innerHTML = "";
+    suggestState.items = [];
+    suggestState.activeIndex = -1;
+    suggestState.query = "";
+    if (searchInputEl) searchInputEl.setAttribute("aria-expanded", "false");
+  }
+
+  function highlightSuggestion(text, q) {
+    const idx = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+    if (idx < 0) return escapeHtml(text);
+    return (
+      escapeHtml(text.slice(0, idx)) +
+      "<mark>" + escapeHtml(text.slice(idx, idx + q.length)) + "</mark>" +
+      escapeHtml(text.slice(idx + q.length))
+    );
+  }
+
+  function renderSearchSuggestions(items, q) {
+    const list = (Array.isArray(items) ? items : [])
+      .filter((s) => typeof s === "string" && s.trim())
+      .slice(0, 8);
+    if (!list.length) {
+      hideSearchSuggest();
       return;
     }
-    state.search.query = q;
+    suggestState.items = list;
+    suggestState.activeIndex = -1;
+    suggestState.query = q;
+    searchSuggestEl.innerHTML = list.map((text, i) => `
+      <button class="search-suggest-item" type="button" role="option" data-suggest-idx="${i}" aria-selected="false">
+        <span class="search-suggest-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg></span>
+        <span class="search-suggest-text">${highlightSuggestion(text, q)}</span>
+        <svg class="search-suggest-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    `).join("");
+    searchSuggestEl.classList.remove("hidden");
+    positionSearchSuggest();
+    searchInputEl.setAttribute("aria-expanded", "true");
+  }
+
+  function setActiveSuggestion(idx) {
+    if (!suggestState.items.length) return;
+    const n = suggestState.items.length;
+    suggestState.activeIndex = ((idx % n) + n) % n;
+    searchSuggestEl.querySelectorAll(".search-suggest-item").forEach((el, i) => {
+      const active = i === suggestState.activeIndex;
+      el.classList.toggle("is-active", active);
+      el.setAttribute("aria-selected", active ? "true" : "false");
+      if (active && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function scheduleSearchSuggestions(q, delay = 170) {
+    clearTimeout(suggestState.timer);
+    if (!q) {
+      suggestState.pending = "";
+      hideSearchSuggest();
+      return;
+    }
+    suggestState.timer = setTimeout(() => {
+      if (suggestState.busy) {
+        suggestState.pending = q;
+        return;
+      }
+      if (suggestState.lastSent === q && suggestState.query === q) return;
+      suggestState.busy = true;
+      suggestState.pending = "";
+      suggestState.lastSent = q;
+      send("searchSuggestions", { query: q });
+    }, delay);
+  }
+
+  function runSearchQuery(q) {
+    const clean = String(q || "").trim();
+    if (!clean) return;
+    clearTimeout(suggestState.timer);
+    suggestState.timer = 0;
+    suggestState.pending = "";
+    suggestState.lastSent = "";
+    hideSearchSuggest();
+    if (/^(https?:\/\/)?(www\.|m\.|on\.)?soundcloud\.com\//i.test(clean)) {
+      send("resolveUrl", { url: clean });
+      return;
+    }
+    state.search.query = clean;
     state.search.loading = true;
     state.search.tracks = [];
     state.search.playlists = [];
     state.search.users = [];
     navigateTo("search");
-    send("search", { query: q, category: state.search.category });
+    send("search", { query: clean, category: state.search.category });
+  }
+
+  function chooseSearchSuggestion(text) {
+    if (!text) return;
+    if (searchInputEl) searchInputEl.value = text;
+    runSearchQuery(text);
+  }
+
+  searchSuggestEl.addEventListener("pointerdown", (e) => {
+    const btn = e.target.closest(".search-suggest-item");
+    if (!btn) return;
+    e.preventDefault();
+    chooseSearchSuggestion(suggestState.items[Number(btn.dataset.suggestIdx)]);
+  });
+
+  searchInputEl.addEventListener("input", () => {
+    const q = searchInputEl.value.trim();
+    if (q !== suggestState.query) hideSearchSuggest();
+    scheduleSearchSuggestions(q);
+  });
+
+  searchInputEl.addEventListener("keydown", (e) => {
+    const open = !searchSuggestEl.classList.contains("hidden") && suggestState.items.length > 0;
+    if (e.key === "ArrowDown" && open) {
+      e.preventDefault();
+      setActiveSuggestion(suggestState.activeIndex + 1);
+    } else if (e.key === "ArrowUp" && open) {
+      e.preventDefault();
+      setActiveSuggestion(suggestState.activeIndex < 0 ? suggestState.items.length - 1 : suggestState.activeIndex - 1);
+    } else if (e.key === "Escape") {
+      if (open) {
+        e.preventDefault();
+        hideSearchSuggest();
+      }
+    } else if (e.key === "Enter" && open && suggestState.activeIndex >= 0) {
+      e.preventDefault();
+      chooseSearchSuggestion(suggestState.items[suggestState.activeIndex]);
+    }
+  });
+
+  searchInputEl.addEventListener("focus", () => {
+    const q = searchInputEl.value.trim();
+    if (!q) return;
+    if (suggestState.query !== q || !suggestState.items.length) scheduleSearchSuggestions(q, 0);
+    else positionSearchSuggest();
+  });
+
+  searchInputEl.addEventListener("blur", () => {
+    hideSearchSuggest();
+  });
+
+  window.addEventListener("resize", positionSearchSuggest);
+  window.addEventListener("scroll", positionSearchSuggest, true);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", positionSearchSuggest);
+    window.visualViewport.addEventListener("scroll", positionSearchSuggest);
+  }
+
+  document.getElementById("searchForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    runSearchQuery(searchInputEl ? searchInputEl.value : "");
   });
 
   document.getElementById("btnRefresh").addEventListener("click", () => {

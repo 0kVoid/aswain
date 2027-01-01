@@ -1148,6 +1148,38 @@ class SoundCloudApi(val prefs: Prefs) {
         }
     }
 
+    fun searchSuggestions(query: String, limit: Int = 8): List<String> {
+        val q = query.trim()
+        if (q.isEmpty() || limit <= 0) return emptyList()
+        val resp = apiGet("/search/queries?q=" + urlEncode(q) + "&limit=10&offset=0")
+        if (!resp.ok) return emptyList()
+        return try {
+            val j = parseJson(resp.body) as? JSONObject ?: return emptyList()
+            val col = j.optJSONArray("collection") ?: return emptyList()
+            val out = ArrayList<String>()
+            val seen = HashSet<String>()
+            for (i in 0 until col.length()) {
+                val item = col.opt(i)
+                val raw = when (item) {
+                    is String -> item
+                    is JSONObject -> {
+                        val a = if (item.isNull("query")) "" else item.optString("query")
+                        if (a.isNotEmpty()) a else if (item.isNull("output")) "" else item.optString("output")
+                    }
+                    else -> ""
+                }
+                val text = raw.trim()
+                if (text.isEmpty()) continue
+                if (!seen.add(text.lowercase())) continue
+                out.add(text)
+                if (out.size >= limit) break
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun resolveUrl(inputUrl: String): UrlResolveResult {
         var normalized = inputUrl.trim()
         if (normalized.isEmpty()) return UrlResolveResult(error = "Empty SoundCloud URL")

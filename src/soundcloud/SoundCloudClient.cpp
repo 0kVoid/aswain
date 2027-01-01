@@ -2122,6 +2122,56 @@ core::FeedCollection SoundCloudClient::search(
     }
 }
 
+std::vector<std::string> SoundCloudClient::searchSuggestions(
+    std::string_view query,
+    size_t limit,
+    std::string* outError) {
+    const std::string q = std::string(query);
+    if (q.empty() || limit == 0) return {};
+    const std::string endpoint = "/search/queries?q=" + HttpClient::urlEncode(q) + "&limit=10&offset=0";
+    const auto resp = apiGet(endpoint);
+    if (!resp.ok()) {
+        if (outError) *outError = resp.error.empty() ? ("HTTP " + std::to_string(resp.statusCode)) : resp.error;
+        return {};
+    }
+    try {
+        const auto j = nlohmann::json::parse(resp.body);
+        std::vector<std::string> out;
+        if (!j.is_object() || !j.contains("collection") || !j["collection"].is_array()) return out;
+        std::unordered_set<std::string> seen;
+        for (const auto& item : j["collection"]) {
+            std::string text;
+            if (item.is_string()) {
+                text = item.get<std::string>();
+            } else if (item.is_object()) {
+                if (item.contains("query") && item["query"].is_string()) {
+                    text = item["query"].get<std::string>();
+                } else if (item.contains("output") && item["output"].is_string()) {
+                    text = item["output"].get<std::string>();
+                }
+            }
+            const size_t first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) continue;
+            const size_t last = text.find_last_not_of(" \t\r\n");
+            text = text.substr(first, last - first + 1);
+            if (text.empty()) continue;
+            std::string key;
+            key.reserve(text.size());
+            for (char ch : text) {
+                const unsigned char c = static_cast<unsigned char>(ch);
+                key.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : ch);
+            }
+            if (!seen.insert(key).second) continue;
+            out.push_back(std::move(text));
+            if (out.size() >= limit) break;
+        }
+        return out;
+    } catch (const std::exception& e) {
+        if (outError) *outError = e.what();
+        return {};
+    }
+}
+
 TasteProfileSnapshot SoundCloudClient::currentTasteProfile() const {
     return sessionStore_.loadTasteProfile();
 }

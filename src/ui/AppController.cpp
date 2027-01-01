@@ -866,6 +866,11 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         const std::string category = payload.value("category", "tracks");
         const std::string nextHref = payload.value("nextHref", "");
         postTask([this, query, category, nextHref]() { handleSearch(query, category, nextHref); });
+    } else if (action == "searchSuggestions") {
+        const std::string query = payload.value("query", "");
+        if (!query.empty()) {
+            postTask([this, query]() { handleSearchSuggestions(query); });
+        }
     } else if (action == "playList") {
         std::vector<core::Track> tracks;
         if (payload.contains("tracks") && payload["tracks"].is_array()) {
@@ -2872,6 +2877,17 @@ void AppController::handleSearch(const std::string& query, const std::string& ca
         {"nextHref", fc.nextHref},
         {"append", !nextHref.empty()},
         {"error", err},
+    });
+}
+
+void AppController::handleSearchSuggestions(const std::string& query) {
+    std::string err;
+    const auto suggestions = scClient_.searchSuggestions(query, 8, &err);
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& s : suggestions) arr.push_back(s);
+    emit("searchSuggestionsLoaded", {
+        {"query", query},
+        {"suggestions", std::move(arr)},
     });
 }
 

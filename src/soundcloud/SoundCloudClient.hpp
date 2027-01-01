@@ -164,6 +164,11 @@ public:
         std::string_view nextHref = {},
         std::string* outError = nullptr);
 
+    [[nodiscard]] std::vector<std::string> searchSuggestions(
+        std::string_view query,
+        size_t limit = 8,
+        std::string* outError = nullptr);
+
     [[nodiscard]] bool setTrackLike(int64_t meUserId, int64_t trackId, bool like, std::string* outError = nullptr);
     [[nodiscard]] bool setArtistFollowed(int64_t artistId, bool follow, std::string* outError = nullptr);
     [[nodiscard]] bool setTrackReposted(int64_t trackId, bool repost, std::string* outError = nullptr);

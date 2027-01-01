@@ -3,8 +3,8 @@
 IDI_APP_ICON ICON "app.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,0,11,0
-PRODUCTVERSION 0,0,11,0
+FILEVERSION 1,4,8,8
+PRODUCTVERSION 1,4,8,8
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -17,11 +17,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "aswain"
       VALUE "FileDescription", "aswain - SoundCloud Desktop Player"
-      VALUE "FileVersion", "0.0.11.0"
+      VALUE "FileVersion", "1.4.8.8"
       VALUE "InternalName", "Aswain"
       VALUE "OriginalFilename", "Aswain.exe"
       VALUE "ProductName", "aswain"
-      VALUE "ProductVersion", "0.0.11.0"
+      VALUE "ProductVersion", "1.4.8.8"
     END
   END
   BLOCK "VarFileInfo"

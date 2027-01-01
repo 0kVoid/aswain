@@ -51,8 +51,8 @@ android {
         applicationId = "com.aswain.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.0.11"
+        versionCode = 6
+        versionName = "1.4.8.8"
     }
 
     signingConfigs {

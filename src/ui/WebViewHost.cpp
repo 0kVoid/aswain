@@ -1332,10 +1332,9 @@ void WebViewHost::initMainWebView(bool fallbackIsoDir) {
                                 if (authHwnd_ && IsWindow(authHwnd_) && !authWebView_) {
                                     initAuthWebView();
                                 }
-                                // Pre-warm lightweight SoundCloud API bridge in the background
-                                if (!apiBridgeInitStarted_) {
-                                    initApiBridgeWebView();
-                                }
+                                // The hidden SoundCloud API bridge is created on demand by
+                                // performBrowserApiRequest(), so people who only listen never pay
+                                // for a second full SoundCloud renderer process.
                             }
                             return S_OK;
                         })
@@ -1397,6 +1396,36 @@ void WebViewHost::initApiBridgeWebView() {
                     if (SUCCEEDED(apiBridgeWebView_->get_Settings(&bridgeSettings)) && bridgeSettings) {
                         bridgeSettings->put_IsStatusBarEnabled(FALSE);
                         bridgeSettings->put_AreDefaultContextMenusEnabled(FALSE);
+                        bridgeSettings->put_AreDefaultScriptDialogsEnabled(FALSE);
+                    }
+
+                    // The bridge only exists for DataDome-protected JSON writes. Skip images,
+                    // audio/video and web fonts on the hidden SoundCloud page: they are never
+                    // shown, but would otherwise add hundreds of MB to the renderer/GPU.
+                    {
+                        apiBridgeWebView_->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
+                        apiBridgeWebView_->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA);
+                        apiBridgeWebView_->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT);
+                        EventRegistrationToken resTok{};
+                        apiBridgeWebView_->add_WebResourceRequested(
+                            Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                                [this](ICoreWebView2* /*sender*/, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                                    if (!args || !environment_) return S_OK;
+                                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                                    if (FAILED(args->get_ResourceContext(&ctx))) return S_OK;
+                                    if (ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE ||
+                                        ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA ||
+                                        ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT) {
+                                        ComPtr<ICoreWebView2WebResourceResponse> emptyResp;
+                                        if (SUCCEEDED(environment_->CreateWebResourceResponse(
+                                                nullptr, 204, L"No Content", L"", &emptyResp)) && emptyResp) {
+                                            args->put_Response(emptyResp.Get());
+                                        }
+                                    }
+                                    return S_OK;
+                                })
+                                .Get(),
+                            &resTok);
                     }
 
                     // Ensure oauth cookies exist if user signed in by token, without overwriting existing session cookies

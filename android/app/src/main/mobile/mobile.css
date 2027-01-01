@@ -949,23 +949,13 @@ body.aswain-mobile .lyrics-plain {
   max-height: 220px;
 }
 
+/* Spectrum scene is desktop-only; on phones it only burns CPU/GPU. */
 body.aswain-mobile .now-spectrum-panel {
-  padding: 8px;
-}
-
-body.aswain-mobile .spectrum-stage {
-  padding: 0;
-}
-
-body.aswain-mobile .spectrum-chain-icon {
-  top: 14px;
-  right: 14px;
-  width: 36px;
-  height: 34px;
+  display: none !important;
 }
 
 body.aswain-mobile #nowSpectrumCanvas {
-  height: 200px;
+  display: none !important;
 }
 
 
@@ -1142,10 +1132,18 @@ body.aswain-mobile .now-deck-cover {
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.36);
 }
 
-body.aswain-mobile #nowSpectrumCanvas {
-  height: 168px;
-}
-
 body.aswain-mobile .now-stage {
   will-change: auto;
+}
+
+/* Search suggestions: opaque panel, touch-sized rows, no glass readback. */
+body.aswain-mobile .search-suggest {
+  background: #0d0f13;
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+
+body.aswain-mobile .search-suggest-item {
+  min-height: 44px;
+  font-size: 15px;
 }

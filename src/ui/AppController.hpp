@@ -143,6 +143,7 @@ private:
     void handleLoadTrackExtras(int64_t trackId);
     void handleLoadComments(int64_t trackId, const std::string& nextHref);
     void handleSearch(const std::string& query, const std::string& category, const std::string& nextHref);
+    void handleSearchSuggestions(const std::string& query);
     void handleResolveUrl(const std::string& url);
     void handleToggleLike(int64_t trackId, bool like);
     void handleToggleFollow(int64_t artistId, bool follow);

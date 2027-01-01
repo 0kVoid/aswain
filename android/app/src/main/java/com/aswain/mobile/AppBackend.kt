@@ -387,11 +387,7 @@ class AppBackend(private val prefs: Prefs) {
             val s = settings
             svc.setVolume(if (s.muted) 0f else s.volume)
             svc.applyDsp(s)
-            if (!spectrumRunning) {
-                spectrumRunning = true
-                spectrumWasNonZero = false
-                mainHandler.postDelayed(spectrumRunnable, 40L)
-            }
+            // The spectrum scene is desktop-only, so phones never start the FFT/push loop.
         }
     }
 
@@ -1362,6 +1358,26 @@ class AppBackend(private val prefs: Prefs) {
         }
     }
 
+    private fun handleSearchSuggestions(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            emit(
+                "searchSuggestionsLoaded",
+                JSONObject().put("query", q).put("suggestions", JSONArray())
+            )
+            return
+        }
+        scope.launch {
+            val suggestions = api.searchSuggestions(q, 8)
+            emit(
+                "searchSuggestionsLoaded",
+                JSONObject()
+                    .put("query", q)
+                    .put("suggestions", JSONArray().apply { suggestions.forEach { put(it) } })
+            )
+        }
+    }
+
     private fun resolveUrlAndEmit(url: String) {
         scope.launch {
             val res = api.resolveUrl(url)
@@ -2306,6 +2322,7 @@ class AppBackend(private val prefs: Prefs) {
             "loadTrackExtras" -> { val id = payload.i64("trackId"); if (id > 0) handleLoadTrackExtras(id) }
             "loadComments" -> { val id = payload.i64("trackId"); if (id > 0) handleLoadComments(id, payload.str("nextHref")) }
             "search" -> handleSearch(payload.str("query"), payload.str("category").ifEmpty { "tracks" }, payload.str("nextHref"))
+            "searchSuggestions" -> { val q = payload.str("query"); if (q.isNotBlank()) handleSearchSuggestions(q) }
             "resolveUrl" -> { val u = payload.str("url"); if (u.isNotEmpty()) resolveUrlAndEmit(u) }
 
             "playList" -> handlePlayList(payload)
@@ -2753,7 +2770,7 @@ class AppBackend(private val prefs: Prefs) {
     }
 
     companion object {
-        private const val FALLBACK_VERSION = "0.0.11"
+        private const val FALLBACK_VERSION = "1.4.8.8"
         private const val RELEASE_PAGE_URL = "https://github.com/0kVoid/aswain/releases/tag/aswain"
     }
 }
