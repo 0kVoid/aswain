@@ -394,6 +394,9 @@
       stream: "Подписки",
       search: "Поиск",
       nowPlayingNav: "Сейчас играет",
+      openTrackPage: "Открыть страницу трека",
+      openArtistProfile: "Открыть профиль исполнителя",
+      closePlayer: "Закрыть плеер",
       likes: "Лайки",
       library: "Плейлисты",
       history: "История",
@@ -727,6 +730,9 @@
       stream: "Following",
       search: "Search",
       nowPlayingNav: "Now playing",
+      openTrackPage: "Open track page",
+      openArtistProfile: "Open artist profile",
+      closePlayer: "Close player",
       likes: "Likes",
       library: "Playlists",
       history: "History",
@@ -1152,6 +1158,7 @@
     draggingWaveform: false,
     miniHoverRatio: null,
     draggingMiniWaveform: false,
+    mnpSeeking: false,
     pendingLikes: new Set(),
     followedArtists: new Set(),
     repostedTracks: new Set(),
@@ -5288,6 +5295,118 @@
     }
   }
 
+  // Mobile full-screen Now Playing sheet (Spotify-like)
+  function paintMobileNowSeek(ratio) {
+    const seek = document.getElementById("mnpSeek");
+    if (!seek) return;
+    const r = Math.max(0, Math.min(1, Number(ratio) || 0));
+    seek.style.setProperty("--mnp-seek", `${(r * 100).toFixed(1)}%`);
+  }
+
+  function updateMobileNowSheet() {
+    if (!MOBILE_OPT) return;
+    const sheet = document.getElementById("mobileNowSheet");
+    if (!sheet) return;
+    const tr = state.nowPlaying;
+    if (!tr) {
+      closeMobileNowSheet();
+      return;
+    }
+    if (sheet.getAttribute("aria-hidden") !== "false") return;
+
+    syncCoverImg(document.getElementById("mnpCover"), tr.artworkUrl || "");
+
+    const titleEl = document.getElementById("mnpTitle");
+    if (titleEl && titleEl.textContent !== (tr.title || "")) titleEl.textContent = tr.title || "";
+    const artistEl = document.getElementById("mnpArtist");
+    if (artistEl) {
+      if (artistEl.textContent !== (tr.artistName || "")) artistEl.textContent = tr.artistName || "";
+      const canOpenArtist = Number(tr.artistId || 0) > 0;
+      artistEl.disabled = !canOpenArtist;
+      artistEl.classList.toggle("is-static", !canOpenArtist);
+    }
+    const ctxEl = document.getElementById("mnpContext");
+    if (ctxEl) {
+      const ctxTitle = state.playbackContext && state.playbackContext.title ? state.playbackContext.title : "";
+      const label = ctxTitle || t("nowPlayingNav");
+      if (ctxEl.textContent !== label) ctxEl.textContent = label;
+    }
+
+    const st = state.progress.state;
+    const isPlaying = st === "playing" || st === "buffering";
+    const ip = document.getElementById("mnpIconPlay");
+    const ipau = document.getElementById("mnpIconPause");
+    if (ip && ipau) {
+      ip.classList.toggle("hidden", isPlaying);
+      ipau.classList.toggle("hidden", !isPlaying);
+    }
+    const shuffleBtn = document.getElementById("mnpShuffle");
+    if (shuffleBtn) shuffleBtn.classList.toggle("active", Boolean(state.queue.shuffle));
+    const shuffleDot = document.getElementById("mnpShuffleDot");
+    if (shuffleDot) shuffleDot.classList.toggle("hidden", !state.queue.shuffle);
+    const repeatBtn = document.getElementById("mnpRepeat");
+    if (repeatBtn) repeatBtn.classList.toggle("active", state.queue.repeat !== "off");
+    const repeatOne = document.getElementById("mnpRepeatOne");
+    if (repeatOne) repeatOne.classList.toggle("hidden", state.queue.repeat !== "one");
+
+    const likeBtn = document.getElementById("mnpLike");
+    if (likeBtn) {
+      const liked = Boolean(tr.liked);
+      likeBtn.classList.toggle("active", liked);
+      likeBtn.classList.toggle("is-pending", state.pendingLikes.has(tr.id));
+      likeBtn.setAttribute("aria-pressed", liked ? "true" : "false");
+      const svg = likeBtn.querySelector("svg");
+      if (svg) svg.setAttribute("fill", liked ? "currentColor" : "none");
+    }
+    const dspLabel = document.getElementById("mnpDspLabel");
+    if (dspLabel) {
+      const badge = document.getElementById("dspBadgeText");
+      dspLabel.textContent = `DSP ${(badge && badge.textContent) || "100%"}`;
+    }
+
+    const dur = state.progress.durationSec || ((tr.durationMs || 0) / 1000);
+    const pos = state.progress.positionSec || 0;
+    const elapsedEl = document.getElementById("mnpElapsed");
+    const durEl = document.getElementById("mnpDuration");
+    if (durEl) durEl.textContent = formatTime(dur);
+    if (!state.mnpSeeking) {
+      const ratio = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
+      const seek = document.getElementById("mnpSeek");
+      if (seek) seek.value = String(Math.round(ratio * 1000));
+      paintMobileNowSeek(ratio);
+      if (elapsedEl) elapsedEl.textContent = formatTime(pos);
+    }
+  }
+
+  function openMobileNowSheet() {
+    if (!MOBILE_OPT || !state.nowPlaying) return;
+    const sheet = document.getElementById("mobileNowSheet");
+    if (!sheet) return;
+    const qd = document.getElementById("queueDrawer");
+    if (qd && !qd.classList.contains("collapsed")) {
+      const closeQ = document.getElementById("btnCloseQueue");
+      if (closeQ) closeQ.click();
+    }
+    const dsp = document.getElementById("dspPopover");
+    if (dsp && !dsp.classList.contains("hidden")) dsp.classList.add("hidden");
+    state.mnpSeeking = false;
+    sheet.hidden = false;
+    sheet.setAttribute("aria-hidden", "false");
+    document.body.classList.add("aswain-mnp-open");
+    updateMobileNowSheet();
+    void sheet.offsetWidth;
+    sheet.classList.add("is-open");
+  }
+
+  function closeMobileNowSheet() {
+    const sheet = document.getElementById("mobileNowSheet");
+    if (!sheet) return;
+    state.mnpSeeking = false;
+    sheet.classList.remove("is-open");
+    sheet.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("aswain-mnp-open");
+  }
+
   function updateMiniDeck() {
     // Desktop-only mini player is hidden on Android; skip its DOM/image work every tick.
     if (MOBILE_OPT) return;
@@ -5423,6 +5542,7 @@
     }
 
     updateMiniDeck();
+    updateMobileNowSheet();
     drawWaveform();
   }
 
@@ -7575,7 +7695,10 @@
   document.getElementById("btnShuffle").addEventListener("click", () => send("toggleShuffle"));
   document.getElementById("btnRepeat").addEventListener("click", () => send("cycleRepeat"));
 
-  document.getElementById("btnOpenNowPlaying").addEventListener("click", () => navigateTo("now"));
+  document.getElementById("btnOpenNowPlaying").addEventListener("click", () => {
+    if (MOBILE_OPT) openMobileNowSheet();
+    else navigateTo("now");
+  });
   document.getElementById("playerTitle").addEventListener("click", () => {
     if (state.nowPlaying) navigateTo("now");
   });
@@ -7608,6 +7731,99 @@
       openArtist(state.nowPlaying.artistId);
     }
   });
+
+  // Mobile full-screen Now Playing sheet bindings
+  if (MOBILE_OPT) {
+    const mnpSheet = document.getElementById("mobileNowSheet");
+    if (mnpSheet) mnpSheet.hidden = false;
+    const mnpCloseBtn = document.getElementById("mnpClose");
+    if (mnpCloseBtn) mnpCloseBtn.addEventListener("click", closeMobileNowSheet);
+    const mnpTitleBtn = document.getElementById("mnpTitle");
+    if (mnpTitleBtn) {
+      mnpTitleBtn.addEventListener("click", () => {
+        closeMobileNowSheet();
+        navigateTo("now");
+      });
+    }
+    const mnpArtistBtn = document.getElementById("mnpArtist");
+    if (mnpArtistBtn) {
+      mnpArtistBtn.addEventListener("click", () => {
+        const tr = state.nowPlaying;
+        if (tr && Number(tr.artistId || 0) > 0) {
+          closeMobileNowSheet();
+          openArtist(tr.artistId);
+        }
+      });
+    }
+    const mnpPrevBtn = document.getElementById("mnpPrev");
+    if (mnpPrevBtn) mnpPrevBtn.addEventListener("click", () => send("prevTrack"));
+    const mnpPlayBtn = document.getElementById("mnpPlayPause");
+    if (mnpPlayBtn) mnpPlayBtn.addEventListener("click", () => send("togglePlayPause"));
+    const mnpNextBtn = document.getElementById("mnpNext");
+    if (mnpNextBtn) mnpNextBtn.addEventListener("click", () => send("nextTrack"));
+    const mnpShuffleBtn = document.getElementById("mnpShuffle");
+    if (mnpShuffleBtn) mnpShuffleBtn.addEventListener("click", () => send("toggleShuffle"));
+    const mnpRepeatBtn = document.getElementById("mnpRepeat");
+    if (mnpRepeatBtn) mnpRepeatBtn.addEventListener("click", () => send("cycleRepeat"));
+    const mnpLikeBtn = document.getElementById("mnpLike");
+    if (mnpLikeBtn) {
+      mnpLikeBtn.addEventListener("click", () => {
+        if (state.nowPlaying) requestToggleLike(state.nowPlaying.id, !state.nowPlaying.liked);
+      });
+    }
+    const mnpDspBtn = document.getElementById("mnpDsp");
+    if (mnpDspBtn) {
+      mnpDspBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const btn = document.getElementById("btnDsp");
+        if (btn) btn.click();
+      });
+    }
+    const mnpQueueBtn = document.getElementById("mnpQueue");
+    if (mnpQueueBtn) {
+      mnpQueueBtn.addEventListener("click", () => {
+        closeMobileNowSheet();
+        const qd = document.getElementById("queueDrawer");
+        if (!qd || qd.classList.contains("collapsed")) {
+          const btn = document.getElementById("btnToggleQueue");
+          if (btn) btn.click();
+        }
+      });
+    }
+    const mnpSeek = document.getElementById("mnpSeek");
+    if (mnpSeek) {
+      mnpSeek.addEventListener("input", () => {
+        if (!state.nowPlaying) return;
+        state.mnpSeeking = true;
+        const ratio = Math.max(0, Math.min(1, Number(mnpSeek.value) / 1000));
+        paintMobileNowSeek(ratio);
+        const dur = state.progress.durationSec || ((state.nowPlaying.durationMs || 0) / 1000);
+        const e = document.getElementById("mnpElapsed");
+        if (e) e.textContent = formatTime(ratio * dur);
+      });
+      const commitMnpSeek = () => {
+        if (!state.mnpSeeking) return;
+        state.mnpSeeking = false;
+        const tr = state.nowPlaying;
+        const dur = state.progress.durationSec || ((tr && tr.durationMs ? tr.durationMs : 0) / 1000);
+        const ratio = Math.max(0, Math.min(1, Number(mnpSeek.value) / 1000));
+        if (tr && dur > 0) {
+          const target = ratio * dur;
+          state.progress.positionSec = target;
+          send("seek", { seconds: target });
+          renderPlayerBar();
+        } else {
+          paintMobileNowSeek(ratio);
+        }
+      };
+      mnpSeek.addEventListener("change", commitMnpSeek);
+      mnpSeek.addEventListener("pointerup", commitMnpSeek);
+      mnpSeek.addEventListener("pointercancel", () => {
+        state.mnpSeeking = false;
+        updateMobileNowSheet();
+      });
+    }
+  }
 
   document.getElementById("btnMute").addEventListener("click", () => {
     state.settings.muted = !state.settings.muted;

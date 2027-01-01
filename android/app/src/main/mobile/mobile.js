@@ -857,9 +857,109 @@
       waveWrapEl.addEventListener("lostpointercapture", waveEndScrub);
     }
 
+    // Full-screen Now Playing sheet: swipe down to dismiss.
+    var mnpEl = $("mobileNowSheet");
+    if (mnpEl) {
+      var mnpDrag = null;
+      var mnpResetTimer = 0;
+      var mnpResetDrag = function (animate) {
+        clearTimeout(mnpResetTimer);
+        mnpEl.style.transition = animate ? "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)" : "";
+        mnpEl.style.transform = "";
+        if (animate) {
+          mnpResetTimer = setTimeout(function () {
+            if (mnpEl) mnpEl.style.transition = "";
+          }, 230);
+        }
+      };
+      mnpEl.addEventListener("touchstart", function (e) {
+        if (e.touches.length !== 1 || !mnpEl.classList.contains("is-open")) {
+          mnpDrag = null;
+          return;
+        }
+        var target = e.target;
+        if (target.closest && target.closest("input, button, .mnp-controls, .mnp-footer, .mnp-progress")) {
+          mnpDrag = null;
+          return;
+        }
+        var t = e.touches[0];
+        mnpDrag = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), dy: 0, committed: false };
+      }, { passive: true });
+      mnpEl.addEventListener("touchmove", function (e) {
+        if (!mnpDrag) return;
+        if (e.touches.length !== 1) {
+          mnpDrag = null;
+          mnpResetDrag(true);
+          return;
+        }
+        var t = e.touches[0];
+        var dx = t.clientX - mnpDrag.startX;
+        var dy = t.clientY - mnpDrag.startY;
+        if (!mnpDrag.committed) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 1.15) {
+            mnpDrag = null;
+            return;
+          }
+          mnpDrag.committed = true;
+        }
+        if (e.cancelable) e.preventDefault();
+        mnpEl.style.transition = "none";
+        mnpDrag.dy = Math.max(0, dy);
+        mnpEl.style.transform = "translate3d(0, " + Math.max(0, dy * 0.85) + "px, 0)";
+      }, { passive: false });
+      var finishMnpDrag = function (e, cancelled) {
+        if (!mnpDrag) return;
+        var d = mnpDrag;
+        mnpDrag = null;
+        if (!d.committed) return;
+        if (cancelled) {
+          mnpResetDrag(true);
+          return;
+        }
+        var t = e.changedTouches && e.changedTouches[0];
+        var dy = t ? Math.max(0, t.clientY - d.startY) : d.dy;
+        var elapsed = Math.max(1, Date.now() - d.startTime);
+        armClickGuard(420);
+        if (dy > 90 || (dy > 36 && dy / elapsed > 0.5)) {
+          mnpEl.style.transition = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+          mnpEl.style.transform = "translate3d(0, 100%, 0)";
+          setTimeout(function () {
+            if (mnpEl) {
+              mnpEl.style.transition = "";
+              mnpEl.style.transform = "";
+            }
+            // This is a programmatic dismiss, not a fresh tap: clear the swipe guard first.
+            clickGuardUntil = 0;
+            var closeBtn = $("mnpClose");
+            if (closeBtn) closeBtn.click();
+          }, 230);
+        } else {
+          mnpResetDrag(true);
+        }
+      };
+      mnpEl.addEventListener("touchend", function (e) {
+        finishMnpDrag(e, false);
+      }, { passive: true });
+      mnpEl.addEventListener("touchcancel", function (e) {
+        finishMnpDrag(e, true);
+      }, { passive: true });
+    }
+
     // Hardware / gesture back handling, called from MainActivity.
     // Order: transient overlays first, then in-app route history, then (only at root) background.
     window.__aswainHandleBack = function () {
+      var mnpBack = $("mobileNowSheet");
+      if (mnpBack && mnpBack.classList.contains("is-open")) {
+        var mnpCloseBtn = $("mnpClose");
+        if (mnpCloseBtn) mnpCloseBtn.click();
+        else {
+          mnpBack.classList.remove("is-open");
+          mnpBack.setAttribute("aria-hidden", "true");
+          document.body.classList.remove("aswain-mnp-open");
+        }
+        return true;
+      }
       if (isNavOpen()) {
         closeNav();
         return true;
