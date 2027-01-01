@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -31,11 +32,13 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
 
 class MainActivity : AppCompatActivity(), AppHost {
     private lateinit var webView: WebView
@@ -43,6 +46,7 @@ class MainActivity : AppCompatActivity(), AppHost {
     private val backend: AppBackend by lazy { (application as AswainApp).backend }
     private var serviceBound = false
     @Volatile private var uiResumed = false
+    private var pendingInstallPath: String? = null
 
     private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val token = result.data?.getStringExtra(AuthActivity.EXTRA_TOKEN) ?: ""
@@ -81,6 +85,11 @@ class MainActivity : AppCompatActivity(), AppHost {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Drop any APK left over from a previous update; the fresh install starts clean.
+        try {
+            File(cacheDir, "update").deleteRecursively()
+        } catch (_: Exception) {
+        }
         // Android 15+ (and Samsung One UI 7+) forces edge-to-edge for targetSdk 35: draw behind the
         // system bars and inset the content ourselves so the topbar/player never sit under the clock or gesture pill.
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -211,6 +220,49 @@ class MainActivity : AppCompatActivity(), AppHost {
     override fun onResume() {
         super.onResume()
         uiResumed = true
+        val pending = pendingInstallPath
+        if (pending != null) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                pendingInstallPath = null
+                tryInstallApk(pending)
+            }
+        }
+    }
+
+    override fun updateTempDir(): File {
+        val dir = File(cacheDir, "update")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    override fun installUpdateApk(path: String) {
+        runOnUiThread { tryInstallApk(path) }
+    }
+
+    private fun tryInstallApk(path: String) {
+        val apk = File(path)
+        if (!apk.exists()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallPath = path
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+            }
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(this, "Не удалось открыть установщик", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onPause() {

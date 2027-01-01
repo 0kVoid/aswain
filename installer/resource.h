@@ -1,0 +1,6 @@
+#pragma once
+
+#define IDR_PAYLOAD_APP 101
+#define IDR_PAYLOAD_UNINSTALL 102
+#define IDI_SETUP_ICON 201
+#define IDI_UNINSTALL_ICON 202

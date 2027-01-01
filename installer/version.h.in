@@ -1,0 +1,3 @@
+#pragma once
+
+#define ASWAIN_APP_VERSION_W L"@ASWAIN_APP_VERSION@"

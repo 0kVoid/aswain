@@ -35,14 +35,18 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Verify Aswain.exe exists
+      - name: Verify Aswain.exe and AswainSetup.exe exist
         shell: pwsh
         run: |
           if (-not (Test-Path "builds/Aswain.exe")) {
             Write-Error "builds/Aswain.exe was not produced"
             exit 1
           }
-          Get-Item "builds/Aswain.exe" | Format-List Name, Length, LastWriteTime
+          if (-not (Test-Path "builds/AswainSetup.exe")) {
+            Write-Error "builds/AswainSetup.exe was not produced"
+            exit 1
+          }
+          Get-Item "builds/Aswain.exe","builds/AswainSetup.exe" | Format-List Name, Length, LastWriteTime
 
       - name: Upload Aswain.exe artifact
         uses: actions/upload-artifact@v4
@@ -58,7 +62,7 @@ jobs:
           if (Test-Path "builds/OurProject.exe") {
             git rm -f --ignore-unmatch builds/OurProject.exe
           }
-          git add builds/Aswain.exe
+          git add builds/Aswain.exe builds/AswainSetup.exe
           $changes = git status --porcelain builds/
           if ($changes) {
             git commit -m "Build Aswain.exe (${{ github.sha }}) [skip ci]"
@@ -68,11 +72,11 @@ jobs:
             Write-Host "builds/Aswain.exe is already up to date."
           }
 
-      - name: Publish Aswain.exe to GitHub Release
+      - name: Publish Aswain.exe and AswainSetup.exe to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload aswain builds/Aswain.exe --clobber
+        run: gh release upload aswain builds/Aswain.exe builds/AswainSetup.exe --clobber
 
   build-android:
     runs-on: ubuntu-latest
@@ -153,6 +157,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION="$(sed -n 's/^project(Aswain VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)"
+          VERSION="$(tr -d '[:space:]' < VERSION)"
           test -n "$VERSION"
           gh release edit aswain --title "v${VERSION}"

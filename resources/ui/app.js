@@ -475,6 +475,11 @@
       updateCheckFailed: "Не удалось проверить обновления",
       checkUpdatesBtn: "Проверить",
       downloadBtn: "Скачать",
+      installUpdateBtn: "Установить",
+      updateDownloading: "Скачиваем обновление… {p}%",
+      updateReadyHint: "Обновление скачано и готово к установке",
+      updateInstalling: "Устанавливаем обновление…",
+      updateDownloadFailed: "Не удалось скачать обновление",
       updateToast: "Доступно обновление {v}",
       playPause: "Воспроизведение / пауза",
       next: "Следующий",
@@ -803,6 +808,11 @@
       updateCheckFailed: "Could not check for updates",
       checkUpdatesBtn: "Check",
       downloadBtn: "Download",
+      installUpdateBtn: "Install",
+      updateDownloading: "Downloading update… {p}%",
+      updateReadyHint: "Update downloaded and ready to install",
+      updateInstalling: "Installing update…",
+      updateDownloadFailed: "Could not download update",
       updateToast: "Update {v} is available",
       playPause: "Play / pause",
       next: "Next",
@@ -1170,7 +1180,7 @@
     spectrumBars: new Array(64).fill(0),
     spectrumTarget: new Array(64).fill(0),
     appVersion: "",
-    updateInfo: { status: "idle", currentVersion: "", latestVersion: "", url: "" },
+    updateInfo: { status: "idle", currentVersion: "", latestVersion: "", url: "", downloadUrl: "", progress: 0 },
     updateSeenVersion: "",
     spectrumPeaks: new Array(64).fill(0),
     spectrumCount: 24,
@@ -4954,7 +4964,7 @@
                 <div class="field-hint" id="updateStatusHint">${escapeHtml(updateStatusText())}</div>
               </div>
               <div class="field-control">
-                ${state.updateInfo.status === "available" ? `<button class="btn-secondary btn-compact" id="btnUpdateDownload" type="button">${escapeHtml(t("downloadBtn"))}</button>` : ""}
+                <span id="updateActionSlot">${updateActionHtml()}</span>
                 <button class="btn-secondary btn-compact" id="btnCheckUpdate" type="button" ${state.updateInfo.status === "checking" ? "disabled" : ""}>${escapeHtml(t("checkUpdatesBtn"))}</button>
               </div>
             </div>
@@ -5129,16 +5139,12 @@
       if (btnCheckUpdate) {
         btnCheckUpdate.addEventListener("click", () => {
           state.updateInfo = { ...state.updateInfo, status: "checking" };
-          const hint = document.getElementById("updateStatusHint");
-          if (hint) hint.textContent = t("updateChecking");
           btnCheckUpdate.disabled = true;
+          refreshUpdateUi();
           send("checkUpdate");
         });
       }
-      const btnUpdateDownload = document.getElementById("btnUpdateDownload");
-      if (btnUpdateDownload) {
-        btnUpdateDownload.addEventListener("click", () => send("openBrowserCheck", { url: state.updateInfo.url || "https://github.com/0kVoid/aswain/releases/tag/aswain" }));
-      }
+      bindUpdateActionButtons();
       document.getElementById("btnBrowserCheck").addEventListener("click", () => send("openBrowserCheck", { url: "https://soundcloud.com/discover" }));
       document.getElementById("btnClearCache").addEventListener("click", () => send("clearCache"));
       const clrDisliked = document.getElementById("btnClearDisliked");
@@ -6104,12 +6110,64 @@
         .replace("{v}", `v${info.latestVersion || ""}`)
         .replace("{cur}", `v${info.currentVersion || state.appVersion || ""}`);
     }
+    if (info.status === "downloading") {
+      return t("updateDownloading").replace("{p}", String(Math.max(0, Math.min(100, Number(info.progress || 0)))));
+    }
+    if (info.status === "ready") return t("updateReadyHint");
+    if (info.status === "installing") return t("updateInstalling");
     if (info.status === "current") return `${t("updateUpToDate")}${ver ? ` (${ver})` : ""}`;
     if (info.status === "error") return t("updateCheckFailed");
     return ver ? t("updateVersion").replace("{v}", ver) : "";
   }
 
-  function showToast(level, message, actionUrl = "", actionLabel = "") {
+  function updateActionHtml() {
+    const info = state.updateInfo || {};
+    if (info.status === "available") {
+      return `<button class="btn-secondary btn-compact" id="btnUpdateDownload" type="button">${escapeHtml(t("downloadBtn"))}</button>`;
+    }
+    if (info.status === "downloading") {
+      const label = t("updateDownloading").replace("{p}", String(Math.max(0, Math.min(100, Number(info.progress || 0)))));
+      return `<button class="btn-secondary btn-compact" id="btnUpdateDownload" type="button" disabled>${escapeHtml(label)}</button>`;
+    }
+    if (info.status === "ready") {
+      return `<button class="btn-secondary btn-compact" id="btnUpdateInstall" type="button">${escapeHtml(t("installUpdateBtn"))}</button>`;
+    }
+    if (info.status === "installing") {
+      return `<button class="btn-secondary btn-compact" id="btnUpdateInstall" type="button" disabled>${escapeHtml(t("installUpdateBtn"))}</button>`;
+    }
+    return "";
+  }
+
+  function bindUpdateActionButtons() {
+    const btnDownload = document.getElementById("btnUpdateDownload");
+    if (btnDownload && !btnDownload.disabled && !btnDownload.dataset.bound) {
+      btnDownload.dataset.bound = "1";
+      btnDownload.addEventListener("click", () => {
+        state.updateInfo = { ...state.updateInfo, status: "downloading", progress: 0 };
+        refreshUpdateUi();
+        send("downloadUpdate");
+      });
+    }
+    const btnInstall = document.getElementById("btnUpdateInstall");
+    if (btnInstall && !btnInstall.disabled && !btnInstall.dataset.bound) {
+      btnInstall.dataset.bound = "1";
+      btnInstall.addEventListener("click", () => {
+        state.updateInfo = { ...state.updateInfo, status: "installing" };
+        refreshUpdateUi();
+        send("installUpdate");
+      });
+    }
+  }
+
+  function refreshUpdateUi() {
+    const hint = document.getElementById("updateStatusHint");
+    if (hint) hint.textContent = updateStatusText();
+    const slot = document.getElementById("updateActionSlot");
+    if (slot) slot.innerHTML = updateActionHtml();
+    bindUpdateActionButtons();
+  }
+
+  function showToast(level, message, actionUrl = "", actionLabel = "", action = "openBrowserCheck") {
     if (!message) return;
     const stack = document.getElementById("toastStack");
     stack.innerHTML = "";
@@ -6125,7 +6183,13 @@
       btn.textContent = actionLabel || t("browserCheckAction");
       btn.addEventListener("click", () => {
         stack.innerHTML = "";
-        send("openBrowserCheck", { url: actionUrl });
+        if (action === "downloadUpdate") {
+          state.updateInfo = { ...state.updateInfo, status: "downloading", progress: 0 };
+          if (state.view === "settings") refreshUpdateUi();
+          send("downloadUpdate");
+        } else {
+          send("openBrowserCheck", { url: actionUrl });
+        }
       });
       el.appendChild(btn);
     }
@@ -6953,6 +7017,9 @@
             currentVersion: p.currentVersion || state.appVersion || "",
             latestVersion: p.latestVersion || "",
             url: p.url || "https://github.com/0kVoid/aswain/releases/tag/aswain",
+            downloadUrl: p.downloadUrl || "",
+            downloadSize: Number(p.downloadSize || 0),
+            progress: 0,
           };
           state.updateInfo = info;
           if (info.currentVersion) state.appVersion = info.currentVersion;
@@ -6964,14 +7031,36 @@
           break;
         }
 
+        case "updateDownloadState": {
+          const st = p.status || "error";
+          const prev = state.updateInfo || {};
+          if (st === "downloading") {
+            state.updateInfo = {
+              ...prev,
+              status: "downloading",
+              progress: Math.max(0, Math.min(100, Number(p.progress || 0))),
+            };
+          } else if (st === "ready") {
+            state.updateInfo = { ...prev, status: "ready", progress: 100 };
+          } else if (st === "installing") {
+            state.updateInfo = { ...prev, status: "installing", progress: 100 };
+          } else {
+            state.updateInfo = { ...prev, status: "available", progress: 0 };
+            showToast("error", t("updateDownloadFailed"));
+          }
+          if (state.view === "settings") refreshUpdateUi();
+          break;
+        }
+
         case "updateAvailable":
           if (p.version && state.updateSeenVersion !== String(p.version)) {
             state.updateSeenVersion = String(p.version);
             showToast(
               "info",
               t("updateToast").replace("{v}", `v${String(p.version)}`),
-              p.url || "https://github.com/0kVoid/aswain/releases/tag/aswain",
-              t("downloadBtn")
+              p.downloadUrl || "update",
+              t("downloadBtn"),
+              "downloadUpdate"
             );
           }
           break;

@@ -200,6 +200,8 @@ private:
     void pushDiscordPresenceLocked(const std::optional<core::Track>& tr, audio::PlaybackState state, double posSec, double durSec);
     void emitNetworkStatus(const soundcloud::NetworkStatus& st);
     void checkForUpdates(bool manual);
+    void downloadUpdate();
+    void installUpdate();
     void emitQueueState();
     void emitAuthState();
     void emitAccountsState();
@@ -275,6 +277,11 @@ private:
     std::atomic<bool> profileCookiesChecked_{false};
     std::atomic<bool> bootstrapDone_{false};
     std::atomic<bool> updateCheckStarted_{false};
+    std::atomic<bool> updateDownloading_{false};
+    std::mutex updateMutex_;
+    std::string updateDownloadUrl_;
+    std::string updateDownloadVersion_;
+    std::atomic<int64_t> updateDownloadSize_{0};
     std::atomic<bool> authRetryPending_{false};
     std::atomic<int64_t> authRetryAtMs_{0};
     std::atomic<int> authRetryAttempt_{0};

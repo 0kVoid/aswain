@@ -6,12 +6,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
@@ -22,6 +25,20 @@
 namespace our::ui {
 
 namespace {
+
+std::filesystem::path updateTempDir() {
+    std::error_code ec;
+    auto base = std::filesystem::temp_directory_path(ec);
+    if (ec || base.empty()) {
+        base = std::filesystem::current_path(ec);
+    }
+    return base / "aswain-update";
+}
+
+void cleanupUpdateTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(updateTempDir(), ec);
+}
 
 std::string sanitizeFilenameUtf8(std::string_view raw) {
     std::string out;
@@ -205,6 +222,7 @@ AppController::AppController()
       audio_(scClient_.httpMut()),
       settings_(settingsStore_.load()) {
     cache_.setMaxBytes(static_cast<uint64_t>(settings_.cacheMaxMb) * 1024ULL * 1024ULL);
+    cleanupUpdateTempDir();
     scClient_.setAuthRefreshedCallback([this](const std::string& token, const std::string& refresh) {
         handleAuthRefreshed(token, refresh);
     });
@@ -691,6 +709,10 @@ void AppController::handleWebMessage(std::string_view rawJson) {
         postTask([this]() { (void)bypassProxy_.runConnectivityCheck(); });
     } else if (action == "checkUpdate") {
         postTask([this]() { checkForUpdates(true); });
+    } else if (action == "downloadUpdate") {
+        postTask([this]() { downloadUpdate(); });
+    } else if (action == "installUpdate") {
+        postTask([this]() { installUpdate(); });
     } else if (action == "reportUiContext") {
         handleReportUiContext(payload);
     } else if (action == "signInWithToken") {
@@ -1675,6 +1697,8 @@ void AppController::checkForUpdates(bool manual) {
     const std::string current = normalizeAppVersion(ASWAIN_VERSION);
     std::string latest;
     std::string url = "https://github.com/0kVoid/aswain/releases/tag/aswain";
+    std::string downloadUrl;
+    int64_t downloadSize = 0;
     std::string err;
     try {
         soundcloud::HttpClient http;
@@ -1698,6 +1722,30 @@ void AppController::checkForUpdates(bool manual) {
                 if (!html.empty()) {
                     url = html;
                 }
+                std::string fallbackUrl;
+                int64_t fallbackSize = 0;
+                if (body.contains("assets") && body["assets"].is_array()) {
+                    for (const auto& asset : body["assets"]) {
+                        if (!asset.is_object()) continue;
+                        const std::string name = asset.value("name", std::string{});
+                        const std::string assetUrl = asset.value("browser_download_url", std::string{});
+                        const int64_t assetSize = asset.value("size", static_cast<int64_t>(0));
+                        if (assetUrl.empty()) continue;
+                        if (name == "AswainSetup.exe") {
+                            downloadUrl = assetUrl;
+                            downloadSize = assetSize;
+                            break;
+                        }
+                        if (name == "Aswain.exe" && fallbackUrl.empty()) {
+                            fallbackUrl = assetUrl;
+                            fallbackSize = assetSize;
+                        }
+                    }
+                }
+                if (downloadUrl.empty() && !fallbackUrl.empty()) {
+                    downloadUrl = fallbackUrl;
+                    downloadSize = fallbackSize;
+                }
             }
         }
     } catch (const std::exception& e) {
@@ -1708,17 +1756,239 @@ void AppController::checkForUpdates(bool manual) {
     if (shuttingDown_.load()) {
         return;
     }
+    {
+        std::scoped_lock lock(updateMutex_);
+        updateDownloadUrl_ = downloadUrl;
+        updateDownloadVersion_ = latest;
+        updateDownloadSize_.store(downloadSize);
+    }
     const bool available = err.empty() && !latest.empty() && compareAppVersions(latest, current) > 0;
     emit("updateCheckResult", {
         {"status", !err.empty() ? "error" : (available ? "available" : "current")},
         {"currentVersion", current},
         {"latestVersion", latest},
         {"url", url},
+        {"downloadUrl", downloadUrl},
+        {"downloadSize", downloadSize},
         {"error", err},
         {"manual", manual},
     });
     if (available) {
-        emit("updateAvailable", {{"version", latest}, {"url", url}});
+        emit("updateAvailable", {
+            {"version", latest},
+            {"url", url},
+            {"downloadUrl", downloadUrl},
+            {"downloadSize", downloadSize},
+        });
+    }
+}
+
+void AppController::downloadUpdate() {
+    if (shuttingDown_.load()) {
+        return;
+    }
+    if (updateDownloading_.exchange(true)) {
+        return;
+    }
+    struct ResetGuard {
+        std::atomic<bool>& flag;
+        ~ResetGuard() { flag.store(false); }
+    } reset{updateDownloading_};
+
+    std::string url;
+    std::string version;
+    {
+        std::scoped_lock lock(updateMutex_);
+        url = updateDownloadUrl_;
+        version = updateDownloadVersion_;
+    }
+    emit("updateDownloadState", {
+        {"status", "downloading"},
+        {"progress", 0},
+        {"version", version},
+    });
+    if (url.empty()) {
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 0},
+            {"version", version},
+            {"error", "download url missing"},
+        });
+        return;
+    }
+
+    std::error_code ec;
+    const auto dir = updateTempDir();
+    std::filesystem::remove_all(dir, ec);
+    ec.clear();
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 0},
+            {"version", version},
+            {"error", "cannot create temp dir"},
+        });
+        return;
+    }
+    const auto targetPath = dir / L"AswainSetup.exe";
+    const auto partPath = dir / L"AswainSetup.exe.part";
+    std::ofstream out(partPath, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 0},
+            {"version", version},
+            {"error", "cannot open temp file"},
+        });
+        return;
+    }
+
+    int64_t received = 0;
+    int lastPercent = -1;
+    int64_t lastEmitMs = 0;
+    std::string writeError;
+    const int64_t expectedTotal = updateDownloadSize_.load();
+    auto nowMs = []() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+
+    soundcloud::HttpClient http;
+    std::string streamErr;
+    const int statusCode = http.streamBinary(
+        url,
+        {{"User-Agent", "aswain/" + normalizeAppVersion(ASWAIN_VERSION) + " (https://github.com/0kVoid/aswain)"}},
+        [&](const uint8_t* data, size_t len, int64_t contentLength) -> bool {
+            if (shuttingDown_.load()) {
+                writeError = "cancelled";
+                return false;
+            }
+            out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+            if (!out) {
+                writeError = "write failed";
+                return false;
+            }
+            received += static_cast<int64_t>(len);
+            const int64_t total = contentLength > 0 ? contentLength : expectedTotal;
+            int percent = 0;
+            if (total > 0) {
+                percent = static_cast<int>((received * 100) / total);
+                if (percent < 0) percent = 0;
+                if (percent > 100) percent = 100;
+            }
+            if (percent == 100 && lastPercent != 100 && contentLength <= 0 && total <= 0) {
+                percent = 99;
+            }
+            const int64_t now = nowMs();
+            if (percent != lastPercent && (percent == 100 || now - lastEmitMs >= 160 || lastPercent < 0)) {
+                lastPercent = percent;
+                lastEmitMs = now;
+                emit("updateDownloadState", {
+                    {"status", "downloading"},
+                    {"progress", percent},
+                    {"received", received},
+                    {"total", total > 0 ? total : 0},
+                    {"version", version},
+                });
+            }
+            return true;
+        },
+        &streamCancelFlag_,
+        &streamErr);
+
+    out.flush();
+    const bool writeOk = static_cast<bool>(out);
+    out.close();
+
+    if (!writeError.empty() || !streamErr.empty() || statusCode < 200 || statusCode >= 300 || !writeOk || received <= 0) {
+        std::filesystem::remove(partPath, ec);
+        std::string message = !writeError.empty() ? writeError : (!streamErr.empty() ? streamErr : ("HTTP " + std::to_string(statusCode)));
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 0},
+            {"version", version},
+            {"error", message},
+        });
+        return;
+    }
+
+    std::filesystem::remove(targetPath, ec);
+    ec.clear();
+    std::filesystem::rename(partPath, targetPath, ec);
+    if (ec) {
+        std::filesystem::remove(partPath, ec);
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 0},
+            {"version", version},
+            {"error", "cannot finalize download"},
+        });
+        return;
+    }
+    emit("updateDownloadState", {
+        {"status", "ready"},
+        {"progress", 100},
+        {"version", version},
+        {"size", received},
+    });
+}
+
+void AppController::installUpdate() {
+    std::error_code ec;
+    const auto dir = updateTempDir();
+    const auto installer = dir / L"AswainSetup.exe";
+    if (!std::filesystem::exists(installer, ec)) {
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 0},
+            {"error", "installer missing"},
+        });
+        return;
+    }
+    const std::wstring exePath = installer.wstring();
+    const std::wstring tempDir = dir.wstring();
+    const std::wstring cmd =
+        L"\"" + exePath + L"\" /S /UPDATE /WAITPID=" + std::to_wstring(GetCurrentProcessId()) +
+        L" /TEMP=\"" + tempDir + L"\"";
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(
+        exePath.c_str(),
+        cmdBuf.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        0,
+        nullptr,
+        dir.wstring().c_str(),
+        &si,
+        &pi);
+    if (!ok) {
+        emit("updateDownloadState", {
+            {"status", "error"},
+            {"progress", 100},
+            {"error", "cannot start installer"},
+        });
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    emit("updateDownloadState", {
+        {"status", "installing"},
+        {"progress", 100},
+    });
+    WindowCmdFn cmdFn;
+    {
+        std::scoped_lock lock(cbMutex_);
+        cmdFn = windowCmd_;
+    }
+    if (cmdFn) {
+        cmdFn("exitApp");
     }
 }
 

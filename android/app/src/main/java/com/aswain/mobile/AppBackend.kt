@@ -12,6 +12,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,6 +28,8 @@ interface AppHost {
     fun readAuthCookies(): Pair<String, String> = Pair("", "")
     fun appVersionName(): String = ""
     fun isUiVisible(): Boolean = true
+    fun updateTempDir(): File? = null
+    fun installUpdateApk(path: String) {}
 }
 
 data class AppSettings(
@@ -292,7 +296,16 @@ class AppBackend(private val prefs: Prefs) {
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS)
         .build()
+    private val updateDownloadHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
     @Volatile private var updateCheckStarted = false
+    @Volatile private var updateApkUrl = ""
+    @Volatile private var updateApkVersion = ""
+    @Volatile private var updateApkSize = 0L
+    private val updateDownloading = AtomicBoolean(false)
 
     init {
         api.onTokensRefreshed = { oldToken, newToken, newRefresh ->
@@ -2226,6 +2239,8 @@ class AppBackend(private val prefs: Prefs) {
             val current = normalizeVersion(appVersion()).ifEmpty { FALLBACK_VERSION }
             var latest = ""
             var url = RELEASE_PAGE_URL
+            var downloadUrl = ""
+            var downloadSize = 0L
             var error = ""
             try {
                 val req = Request.Builder()
@@ -2242,11 +2257,28 @@ class AppBackend(private val prefs: Prefs) {
                         latest = normalizeVersion(obj.str("name"))
                         val html = obj.str("html_url")
                         if (html.isNotEmpty()) url = html
+                        val assets = obj.optJSONArray("assets")
+                        if (assets != null) {
+                            for (i in 0 until assets.length()) {
+                                val asset = assets.optJSONObject(i) ?: continue
+                                if (asset.optString("name") == "Aswain-android.apk") {
+                                    val assetUrl = asset.optString("browser_download_url")
+                                    if (assetUrl.isNotEmpty()) {
+                                        downloadUrl = assetUrl
+                                        downloadSize = asset.optLong("size")
+                                        break
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             } catch (e: Exception) {
                 error = e.message ?: "network error"
             }
+            updateApkUrl = downloadUrl
+            updateApkVersion = latest
+            updateApkSize = downloadSize
             val available = error.isEmpty() && latest.isNotEmpty() && compareVersions(latest, current) > 0
             emit(
                 "updateCheckResult",
@@ -2255,11 +2287,119 @@ class AppBackend(private val prefs: Prefs) {
                     .put("currentVersion", current)
                     .put("latestVersion", latest)
                     .put("url", url)
+                    .put("downloadUrl", downloadUrl)
+                    .put("downloadSize", downloadSize)
                     .put("error", error)
                     .put("manual", manual)
             )
             if (available) {
-                emit("updateAvailable", JSONObject().put("version", latest).put("url", url))
+                emit(
+                    "updateAvailable",
+                    JSONObject()
+                        .put("version", latest)
+                        .put("url", url)
+                        .put("downloadUrl", downloadUrl)
+                        .put("downloadSize", downloadSize)
+                )
+            }
+        }
+    }
+
+    private fun emitUpdateDownloadState(status: String, progress: Int, error: String = "") {
+        val payload = JSONObject()
+            .put("status", status)
+            .put("progress", progress)
+            .put("version", updateApkVersion)
+        if (error.isNotEmpty()) payload.put("error", error)
+        emit("updateDownloadState", payload)
+    }
+
+    private fun downloadUpdate() {
+        if (!updateDownloading.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                val url = updateApkUrl
+                emitUpdateDownloadState("downloading", 0)
+                if (url.isEmpty()) {
+                    emitUpdateDownloadState("error", 0, "download url missing")
+                    return@launch
+                }
+                val dir = host?.updateTempDir()
+                if (dir == null) {
+                    emitUpdateDownloadState("error", 0, "no temp dir")
+                    return@launch
+                }
+                try {
+                    dir.deleteRecursively()
+                } catch (_: Exception) {
+                }
+                dir.mkdirs()
+                val outFile = File(dir, "Aswain-android.apk")
+                val partFile = File(dir, "Aswain-android.apk.part")
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "aswain/${normalizeVersion(appVersion())} (https://github.com/0kVoid/aswain)")
+                    .build()
+                var failure = ""
+                var success = false
+                try {
+                    updateDownloadHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            failure = "HTTP ${resp.code}"
+                            return@use
+                        }
+                        val body = resp.body
+                        if (body == null) {
+                            failure = "empty response"
+                            return@use
+                        }
+                        val total = body.contentLength().takeIf { it > 0 } ?: updateApkSize
+                        var received = 0L
+                        var lastPercent = -1
+                        var lastEmit = 0L
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                    received += n
+                                    val percent = if (total > 0) ((received * 100) / total).toInt().coerceIn(0, 100) else 0
+                                    val now = System.currentTimeMillis()
+                                    if (percent != lastPercent && (now - lastEmit >= 160 || percent == 100)) {
+                                        lastPercent = percent
+                                        lastEmit = now
+                                        emitUpdateDownloadState("downloading", percent)
+                                    }
+                                }
+                            }
+                        }
+                        if (received <= 0L) {
+                            failure = "empty file"
+                            return@use
+                        }
+                        if (outFile.exists()) outFile.delete()
+                        if (!partFile.renameTo(outFile)) {
+                            failure = "cannot finalize download"
+                            return@use
+                        }
+                        success = true
+                    }
+                } catch (e: Exception) {
+                    failure = e.message ?: "network error"
+                }
+                if (success) {
+                    emitUpdateDownloadState("ready", 100)
+                } else {
+                    try {
+                        partFile.delete()
+                    } catch (_: Exception) {
+                    }
+                    emitUpdateDownloadState("error", 0, failure.ifEmpty { "download failed" })
+                }
+            } finally {
+                updateDownloading.set(false)
             }
         }
     }
@@ -2428,6 +2568,17 @@ class AppBackend(private val prefs: Prefs) {
             "reportUiContext" -> uiView = payload.str("view").ifEmpty { "discover" }
             "checkNetwork" -> checkNetworkNow()
             "checkUpdate" -> checkForUpdates(true)
+            "downloadUpdate" -> downloadUpdate()
+            "installUpdate" -> {
+                val apk = host?.updateTempDir()?.let { File(it, "Aswain-android.apk") }
+                if (apk != null && apk.exists()) {
+                    emitUpdateDownloadState("installing", 100)
+                    val path = apk.absolutePath
+                    runOnMain { host?.installUpdateApk(path) }
+                } else {
+                    emitUpdateDownloadState("error", 0, "installer missing")
+                }
+            }
             "clearCache" -> {
                 host?.clearWebCache()
                 emit("cacheStats", JSONObject().put("bytes", 0L))
@@ -2770,7 +2921,7 @@ class AppBackend(private val prefs: Prefs) {
     }
 
     companion object {
-        private const val FALLBACK_VERSION = "1.4.8.8"
+        private const val FALLBACK_VERSION = "1.0.0.0.0.0"
         private const val RELEASE_PAGE_URL = "https://github.com/0kVoid/aswain/releases/tag/aswain"
     }
 }

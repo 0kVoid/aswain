@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
-project(Aswain VERSION 1.4.8.8 LANGUAGES C CXX)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ASWAIN_APP_VERSION_RAW)
+string(STRIP "${ASWAIN_APP_VERSION_RAW}" ASWAIN_APP_VERSION)
+if(NOT ASWAIN_APP_VERSION)
+    set(ASWAIN_APP_VERSION "1.0.0.0.0.0")
+endif()
+project(Aswain VERSION 1.0.0.0 LANGUAGES C CXX)
+
+set(INSTALLER_GEN_DIR "${CMAKE_BINARY_DIR}/installer_gen")
+set(INSTALLER_PAYLOAD_DIR "${CMAKE_BINARY_DIR}/installer_payload")
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -139,7 +147,7 @@ add_executable(Aswain WIN32
     resources/app.manifest
 )
 
-target_compile_definitions(Aswain PRIVATE ASWAIN_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(Aswain PRIVATE ASWAIN_VERSION="${ASWAIN_APP_VERSION}")
 
 target_include_directories(Aswain PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -170,9 +178,66 @@ endif()
 # Copy the ready-to-run Release binary into builds/
 add_custom_command(TARGET Aswain POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/builds"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${INSTALLER_PAYLOAD_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E $<IF:$<CONFIG:Release>,copy_if_different,true>
         "$<TARGET_FILE:Aswain>"
         "${CMAKE_CURRENT_SOURCE_DIR}/builds/Aswain.exe"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:Aswain>"
+        "${INSTALLER_PAYLOAD_DIR}/Aswain.exe"
+    VERBATIM
+)
+
+# Windows installer and uninstaller (embedded payload, per-user install, silent update mode)
+file(MAKE_DIRECTORY "${INSTALLER_GEN_DIR}")
+set(INSTALLER_RESOURCE_H "${CMAKE_CURRENT_SOURCE_DIR}/installer/resource.h")
+set(APP_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/app.ico")
+set(PAYLOAD_APP_PATH "${INSTALLER_PAYLOAD_DIR}/Aswain.exe")
+set(PAYLOAD_UNINSTALL_PATH "${INSTALLER_PAYLOAD_DIR}/Uninstall.exe")
+
+configure_file(installer/version.h.in "${INSTALLER_GEN_DIR}/aswain_version.h" @ONLY)
+configure_file(installer/installer.rc.in "${INSTALLER_GEN_DIR}/installer.rc" @ONLY)
+configure_file(installer/uninstaller.rc.in "${INSTALLER_GEN_DIR}/uninstaller.rc" @ONLY)
+configure_file(installer/payload.rc.in "${INSTALLER_GEN_DIR}/payload.rc" @ONLY)
+
+add_executable(AswainUninstaller WIN32
+    installer/uninstaller_main.cpp
+    "${INSTALLER_GEN_DIR}/uninstaller.rc"
+)
+target_include_directories(AswainUninstaller PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${INSTALLER_GEN_DIR}"
+)
+target_link_libraries(AswainUninstaller PRIVATE user32 shell32 advapi32 ole32 uuid)
+set_target_properties(AswainUninstaller PROPERTIES OUTPUT_NAME "AswainUninstaller")
+add_custom_command(TARGET AswainUninstaller POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${INSTALLER_PAYLOAD_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:AswainUninstaller>"
+        "${INSTALLER_PAYLOAD_DIR}/Uninstall.exe"
+    VERBATIM
+)
+
+add_executable(AswainSetup WIN32
+    installer/installer_main.cpp
+    "${INSTALLER_GEN_DIR}/installer.rc"
+    "${INSTALLER_GEN_DIR}/payload.rc"
+)
+target_include_directories(AswainSetup PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${INSTALLER_GEN_DIR}"
+)
+target_link_libraries(AswainSetup PRIVATE user32 gdi32 comctl32 shell32 advapi32 ole32 uuid)
+add_dependencies(AswainSetup Aswain AswainUninstaller)
+set_source_files_properties("${INSTALLER_GEN_DIR}/payload.rc" PROPERTIES OBJECT_DEPENDS
+    "${INSTALLER_PAYLOAD_DIR}/Aswain.exe;${INSTALLER_PAYLOAD_DIR}/Uninstall.exe"
+)
+set_target_properties(AswainSetup PROPERTIES OUTPUT_NAME "AswainSetup")
+add_custom_command(TARGET AswainSetup POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/builds"
+    COMMAND "${CMAKE_COMMAND}" -E $<IF:$<CONFIG:Release>,copy_if_different,true>
+        "$<TARGET_FILE:AswainSetup>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/builds/AswainSetup.exe"
     VERBATIM
 )
 

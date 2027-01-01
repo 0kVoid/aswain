@@ -478,6 +478,33 @@ int HttpClient::streamBinary(
             contentLength = _wtoi64(lenBuf);
         }
 
+        if (status >= 300 && status < 400) {
+            wchar_t locationBuf[2048]{};
+            DWORD locationSize = sizeof(locationBuf);
+            if (WinHttpQueryHeaders(
+                    hRequest,
+                    WINHTTP_QUERY_LOCATION,
+                    WINHTTP_HEADER_NAME_BY_INDEX,
+                    locationBuf,
+                    &locationSize,
+                    WINHTTP_NO_HEADER_INDEX)) {
+                std::wstring location(locationBuf, locationSize / sizeof(wchar_t));
+                while (!location.empty() && location.back() == L'\0') location.pop_back();
+                const std::string newUrl = wideToUtf8Local(location);
+                if (newUrl.rfind("http://", 0) == 0 || newUrl.rfind("https://", 0) == 0) {
+                    thread_local int redirectDepth = 0;
+                    if (redirectDepth >= 5) {
+                        if (outError) *outError = "Too many redirects";
+                        return static_cast<int>(status);
+                    }
+                    ++redirectDepth;
+                    const int finalStatus = streamBinary(newUrl, headers, onChunk, cancelFlag, outError);
+                    --redirectDepth;
+                    return finalStatus;
+                }
+            }
+        }
+
         if (status < 200 || status >= 300) {
             if (outError) *outError = "HTTP status " + std::to_string(status);
             return static_cast<int>(status);

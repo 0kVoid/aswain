@@ -1,0 +1,32 @@
+#include <windows.h>
+#include "@INSTALLER_RESOURCE_H@"
+
+IDI_SETUP_ICON ICON "@APP_ICON_PATH@"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "aswain"
+      VALUE "FileDescription", "aswain installer"
+      VALUE "FileVersion", "@ASWAIN_APP_VERSION@"
+      VALUE "InternalName", "AswainSetup"
+      VALUE "OriginalFilename", "AswainSetup.exe"
+      VALUE "ProductName", "aswain"
+      VALUE "ProductVersion", "@ASWAIN_APP_VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
