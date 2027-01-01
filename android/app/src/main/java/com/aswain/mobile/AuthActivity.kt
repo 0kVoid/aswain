@@ -115,6 +115,11 @@ class AuthActivity : AppCompatActivity() {
         }
 
         CookieManager.getInstance().setAcceptCookie(true)
+        // Drop leftover SoundCloud session cookies before opening the sign-in page.
+        // A stale session (e.g. `_soundcloud_session` on api-auth after sign-out) makes
+        // m.soundcloud.com/signin bounce to /signin/post-signin-redirect and spin there
+        // forever instead of showing the login / registration form.
+        WebAuthCookies.clearSoundCloudCookies()
         snapshotInitialTokens()
         configure(webView)
         webView.loadUrl(intent.getStringExtra(EXTRA_START_URL) ?: "https://soundcloud.com/signin")

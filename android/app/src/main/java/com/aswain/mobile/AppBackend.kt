@@ -2921,7 +2921,7 @@ class AppBackend(private val prefs: Prefs) {
     }
 
     companion object {
-        private const val FALLBACK_VERSION = "2.0.2.7"
+        private const val FALLBACK_VERSION = "2.0.2.8"
         private const val RELEASE_PAGE_URL = "https://github.com/0kVoid/aswain/releases/tag/aswain"
     }
 }
